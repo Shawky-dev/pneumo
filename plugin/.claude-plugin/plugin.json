@@ -1,0 +1,6 @@
+{
+  "name": "pneumo",
+  "version": "0.1.0",
+  "description": "Pneumo: plan upstairs in Claude Code, implement on the floor in opencode.",
+  "author": { "name": "shawky-dev" }
+}
