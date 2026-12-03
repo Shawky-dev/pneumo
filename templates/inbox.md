@@ -1,12 +1,9 @@
 ---
 protocol: 1
-feature: <feature>
-spec: 01-<slug>
-id: 001
-kind: clarify           # clarify | escalate
-suggested_tier: 1       # 1 | 2
-items: [<affected item ids>]
-status: open            # open | answered | forwarded
+ticket: <NN>-<slug>
+kind: clarify             # clarify | escalate
+suggested_tier: 1         # 1 | 2
+status: open              # open | answered | forwarded  (set by pneumo)
 ---
 
 # <One-line question>

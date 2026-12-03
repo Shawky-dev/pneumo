@@ -1,63 +1,60 @@
 ---
 protocol: 1
-feature: <feature>
-spec: 01-<slug>
-status: drafting        # drafting | ready | accepted | rework. Only the human sets ready.
-mode: normal            # normal | yolo
-route: floor            # floor | upstairs
-pressure: normal        # optional: low | normal | high | max. Omit to inherit.
-verification: "<command that proves the whole spec works>"
-amendments: 0
-approved_amendments: 0  # only the human changes this
-items:
-  - id: 1
-    title: <short title>
-    files: [<path>, <path>]
-    route: worker       # worker | worker-strong
-    verify: "<narrow command for this item only>"
-    # budget: { runs: 5 }   # optional; defaults come from the pressure plan
-  - id: 2
-    title: <short title>
-    files: [<path>]
-    route: worker
-    verify: "<command>"
+feature: <feature-slug>
+mode: normal              # normal | yolo
+pressure: normal          # low | normal | high | max
+verification: "<command that proves the whole feature works>"
+verdict: pending          # pending | accepted | rework
 ---
 
-# <Spec title>
+## Problem Statement
 
-## Goal
+The problem that the user is facing, from the user's perspective.
 
-<One paragraph.>
+## Solution
+
+The solution to the problem, from the user's perspective.
+
+## User Stories
+
+1. As an <actor>, I want a <feature>, so that <benefit>
+
+## Implementation Decisions
+
+- The modules that will be built/modified, and their interfaces
+- Architectural decisions, schema changes, API contracts
+
+No file paths or code snippets, except a prototype snippet that encodes a decision more precisely than prose.
 
 ## Invariants
 
-Spec-specific only; the brief's invariants apply too.
+The load-bearing constraints every ticket inherits. Breaking one is a Tier 2 escalation. Point at an ADR where one exists.
 
-- <"`fn parse(&str) -> Result<Ast, ParseError>` signature is fixed.">
+- <"Auth stays in middleware.">
+- <"No new dependencies.">
+- <See ADR-0003.>
 
 ## Free choices
 
-Workers decide these without asking.
+Decided by workers on the spot.
 
 - Naming, internal structure, helper selection.
-- <anything else>
+- <anything else this feature leaves open>
 
-## Work items
+## Testing Decisions
 
-### 1. <title>
+- What makes a good test here (external behaviour, not implementation details)
+- The seams: which modules are tested, at the highest seam possible
+- Prior art in the codebase
 
-<The contract: what exists when this is done, and the interfaces it must meet. Not the steps.>
+## Out of Scope
 
-### 2. <title>
+<What this feature deliberately leaves out.>
 
-<...>
+## Further Notes
 
-## Risky
-
-Files the planner will read diffs of during review. Not machine-read.
-
-- <path>
+<Anything else.>
 
 ## Amendments
 
-Append-only. Each one: `### A<n> — <date>`, the decision, and which items it affects.
+Append-only. `### A<n> — <date>`: the decision, and the tickets it changed or added.

@@ -1,19 +1,19 @@
 # Conventions for workers
 
-Project-specific rules every worker gets with its item. Keep it short; workers skim.
+Project rules every worker receives with its ticket. Keep it short; workers skim.
 
 ## Build and test
 
 - Build: `<command>`
-- Test one thing: `<command pattern>`
+- Run one test: `<command pattern>`
 
 ## Style
 
-- <formatter / linter, and how to run it>
+- Format with `<formatter>`; lint with `<linter>`.
 - <naming conventions>
 
-## Don't
+## Scope
 
-- Don't add dependencies unless your item says so.
-- Don't touch files outside your item.
-- <project-specific don'ts>
+- Use the dependencies already in the project; a ticket that needs a new one says so.
+- Keep every change inside your ticket's `touches`.
+- <project-specific rules>

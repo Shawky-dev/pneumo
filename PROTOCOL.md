@@ -1,100 +1,97 @@
 # Pneumo Protocol — version 1
 
-The rulebook every Pneumo agent follows. Short on purpose. `DESIGN.md` explains why; this says what.
+Shared reference for every Pneumo agent. Your own steps are in your agent prompt; this file holds what all roles share. Pneumo extends Matt Pocock's skills format: his local-markdown tracker, his spec and ticket templates, his status vocabulary. Templates showing every Pneumo field are in `templates/` beside this file.
 
-## Who you are
+## Roles
 
-| Agent | Tool | Writes | Never |
-|---|---|---|---|
-| **planner** | Claude Code (Opus) | `plans/` | edits source, sets `status: ready`, narrates worker progress |
-| **scout** | Claude Code (Haiku) | nothing | edits anything |
-| **implementer** | Claude Code (Sonnet) | source, and the report for its spec | decides architecture |
-| **ops** | opencode | `reports/` | edits source, re-partitions files, decides architecture |
-| **worker**, **worker-strong** | opencode | source in its item's `files` only | commits, touches `plans/` `reports/` `.opencode/` `.claude/` `.pneumo/` |
+| Role | Tool | Writes |
+|---|---|---|
+| **planner** | Claude Code, Opus | `spec.md`, `issues/`, `GLOSSARY.md`, `docs/adr/` |
+| **scout** | Claude Code, Haiku | answers only |
+| **implementer** | Claude Code, Sonnet | source inside its ticket's `touches`; that ticket's report |
+| **ops** | opencode | `reports/` for floor tickets; `inbox/`; one commit per ticket |
+| **worker**, **worker-strong** | opencode | source inside its ticket's `touches` |
+| **the human** | — | approves tickets, answers the inbox, merges |
 
-The human is **you** in this document from the agents' point of view: they own intent, approve specs and amendments, answer the inbox, and merge.
+Every `**Status:**` line is written by a `pneumo` command, so each role changes status by running the command for it.
 
 ## Layout
 
 ```
-plans/<feature>/brief.md                      planner
-plans/<feature>/NN-<slug>.md                  planner (spec)
-reports/<feature>/NN-<slug>.md                ops or implementer (report)
-reports/<feature>/NN-<slug>.r2.md             rework round 2, and so on
-reports/<feature>/NN-<slug>.inbox/NNN.md      ops (one per CLARIFY/ESCALATE)
+GLOSSARY.md, docs/adr/                    domain language and hard-to-reverse decisions
+.scratch/<feature>/spec.md                the feature spec
+.scratch/<feature>/issues/NN-<slug>.md    one ticket per file
+.scratch/<feature>/reports/NN-<slug>.md   one report per ticket; rework adds .r2.md
+.scratch/<feature>/inbox/NNN.md           questions waiting on the human
 ```
 
-Templates live in `templates/`. Frontmatter is machine-read; keep its keys exactly as in the templates. Bodies are for people and agents.
+Frontmatter and the `**Status:**` / `**Blocked by:**` lines are machine-read: keep their keys and values exactly as in the templates. Everything else is prose.
 
-## Spec rules
+## Spec
 
-- A spec pins **contracts, not steps**. Write the minimum that makes the work checkable.
-- Every spec has: **Goal**, **Invariants**, **Free choices**, **Work items**, **Verification**, **Amendments**.
-- Specs inherit the brief's invariants. Don't restate them; list only spec-specific ones.
-- **Work items have disjoint `files`.** No file appears in two items. Ops may reorder items, never move files between them.
-- Each item has a narrow `verify` command that checks only that item.
-- `verification` (frontmatter) checks the whole spec.
-- Write a spec only for ≥ 2 items, or one mechanical item past ~150 lines.
-- `route: floor` goes to ops. `route: upstairs` goes to an implementer. A spec is never split between them.
-- **Amendments are append-only.** The planner adds `### A<n>` under Amendments and increments `amendments`. Nothing goes down until the human approves it (`approved_amendments` catches up).
+His `/to-spec` sections, plus two after Implementation Decisions:
 
-## Statuses
+- **Invariants** — load-bearing constraints. Every ticket inherits them.
+- **Free choices** — decisions workers make on their own: naming, internal structure, helper selection, and whatever the spec adds.
 
-Spec `status`, written by the planner, except `ready`, which only the human sets:
-`drafting` → `ready` → … → `accepted` | `rework`
+Frontmatter: `protocol`, `feature`, `mode` (`normal` | `yolo`), `pressure`, `verification` (proves the whole feature), `verdict` (`pending` | `accepted` | `rework`). **Amendments** is an append-only section at the end.
 
-Report `status`, written by ops:
-`dispatched` → `implementing` ⇄ `escalated` → `integrating` → `reported`
+## Ticket
 
-Item `status` in the report: `pending` | `running` | `done` | `failed` | `blocked`.
+A **tracer bullet**: one narrow, complete, verifiable slice. His local ticket template — title, **What to build**, **Blocked by**, **Status**, acceptance criteria — with prose free of paths. Frontmatter adds:
 
-## Escalation tiers
+- `route` — `floor` (ops) or `upstairs` (implementer)
+- `tier` — `worker` or `worker-strong` (floor only)
+- `verify` — the narrow command that proves this ticket
+- `touches` — paths and globs this ticket may change
+- `budget` — optional, e.g. `{runs: 5}`; the pressure plan sets the default
 
-Ops classifies every problem:
+## Status
 
-- **Tier 0 — fix and log.** Typo, lint, local bug, wrong import, fixture. Send it back to the worker that wrote it. One line under *Tier 0 log*. Interrupts no one.
-- **Tier 1 — ask the human.** The spec is ambiguous, two implementations are both valid, a detail is missing, or an item exhausted its budget.
-- **Tier 2 — suggest forwarding to the planner.** The spec is wrong: an interface doesn't compose, an invariant can't hold, the plan assumed something false. **Breaking an invariant is always Tier 2.** Anything listed under *Free choices* is never Tier 1 or 2.
+`needs-triage` → `ready-for-agent` → `claimed` ⇄ `needs-info` → `resolved` | `wontfix`
 
-Tier 1 and Tier 2 both go to the **inbox**: write `reports/<feature>/NN-<slug>.inbox/NNN.md` from the template, with your suggested tier and your recommendation, then set the affected items to `blocked` and keep working on the rest. The human answers it (you'll receive the answer as a message; log it under *Clarifications*, verbatim) or forwards it to the planner.
+| Command | Effect | Run by |
+|---|---|---|
+| `pneumo approve <feature> [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
+| `pneumo claim <NN>` | → `claimed`, if the ticket is on the frontier | ops, implementer |
+| `pneumo ask <NN> <inbox-file>` | → `needs-info` | ops |
+| `pneumo resolve <NN> --commit <sha>` | → `resolved`, after checking the commit stays inside `touches` | ops, implementer |
+| `pneumo retriage <NN>` | → `needs-triage`, after an amendment | planner |
 
-## Ops procedure
+## Frontier
 
-1. On HANDOFF, read the brief and the spec. Create the report from the template with `status: dispatched` and every item `pending`.
-2. Set `status: implementing`. Dispatch items, **at most 3 workers at once**, one fresh worker session per item, on the model named in the HANDOFF. Give each worker: the item, its files, its `verify`, the spec's invariants and free choices, the brief's invariants, and the project's conventions file.
-3. When a worker finishes, run the item's `verify` yourself. Green: commit only that item's files, message `<spec> item <id>: <title>`, record the commit, mark it `done`. Red: classify the failure by tier.
-4. **Budget.** If a worker exhausts its `verify` runs, interrupt it and retry the item **once** in a fresh session on `worker-strong`. If that fails too, the item goes to the inbox as Tier 1 with the last failure attached.
-5. When every item is `done`, set `status: integrating`, run the spec's `verification`, fill in the report, and set `status: reported`. Then stop.
+The **frontier** is every ticket that is `ready-for-agent`, unblocked, unclaimed, and whose `touches` miss every claimed ticket's. Work only the frontier: `pneumo claim` is the gate, and a refused claim means wait.
 
-Don't report progress anywhere. Silence is the default. Don't report cost; Pneumo measures it.
+## Tiers
 
-## Worker rules
+Classify every problem:
 
-- Implement exactly your item. Touch only your item's `files`.
-- Free choices are yours. Decide them and move on.
-- If the task seems to need breaking an invariant, or touching a file outside your item, **stop and say so**. Don't work around it.
-- Run your `verify` until green or until you're told to stop. Don't commit.
+- **Tier 0 — fix and log.** Typo, lint, local bug, wrong import, fixture. The worker that wrote it fixes it. One line in the report's Tier 0 log.
+- **Tier 1 — ask the human.** Ambiguity, two valid implementations, a missing detail, an exhausted budget, a change outside `touches`.
+- **Tier 2 — suggest forwarding to the planner.** The spec is wrong: an interface doesn't compose, an invariant can't hold, the plan assumed something false. A broken invariant is always Tier 2.
 
-## Report rules
+Anything listed under Free choices is decided on the spot. Tier 1 and Tier 2 both go to the **inbox**.
 
-Shaped so that review is cheap:
+## Inbox
 
-- **Built:** one line per item.
-- **Deviations:** anything done differently from the spec, with the reason.
-- **Invariant attestation:** every invariant (the brief's and the spec's), one line each, `upheld` or `violated`.
-- **Verification:** pass/fail counts and the failures. Not the full output.
-- **Clarifications:** every inbox answer, verbatim.
-- **Tier 0 log:** one line per fix.
+One question per file, from `templates/inbox.md`: kind, suggested tier, the affected ticket, the options, and a recommendation. Then `pneumo ask`. The human answers (the answer arrives as a message; log it verbatim under the report's Clarifications) or forwards it to the planner. The rest of the frontier keeps moving.
+
+## Report
+
+One per ticket, from `templates/report.md`, shaped so review is cheap:
+
+- **Built** — what now works, in a line or two.
+- **Deviations** — anything different from the ticket, with the reason.
+- **Invariant attestation** — every invariant, one line each: `upheld` or `violated`.
+- **Verify** — pass/fail counts and the failures, trimmed.
+- **Clarifications** — inbox answers, verbatim.
+- **Tier 0 log** — one line per fix.
 - **Open questions and gaps.**
 
-## Planner procedure
+## Silence
 
-1. **Understand** before writing: use `scout` to read the code, not your own file reads. Write the brief with the human.
-2. **Spec.** Write it in `drafting`. Ask the human to approve. Never set `ready` yourself, except in yolo mode.
-3. **Wait.** After approval, run `pneumo wait <feature>` in the background and stay silent.
-4. **On a forwarded inbox item:** decide, append an amendment, and ask the human to approve it.
-5. **Review on REPORT:** re-run `verification` yourself. Read the attestations as a checklist of what to check, not as evidence. Read the diffs of the item commits that touch files you consider risky. Then give the human the verdict, `accepted` or `rework` with reasons, and set the spec's `status`.
+Managers talk rarely and in writing. Files carry substance; messages only say a file is ready. Progress is visible in the view, and cost is measured by Pneumo, so reports carry neither.
 
-## Yolo mode
+## Yolo
 
-`mode: yolo` on a spec: the planner may approve, and inbox items go straight to the planner. Permissions don't change. The report gets a **Decided without you** section listing every decision the planner made. Not allowed at `pressure: low`.
+`mode: yolo` in the spec: the planner may approve, and inbox items go to the planner instead of the human. Permissions stay the same. Each report gains a **Decided without you** section. Not allowed at `pressure: low`.

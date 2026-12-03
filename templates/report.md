@@ -1,50 +1,39 @@
 ---
 protocol: 1
-feature: <feature>
-spec: 01-<slug>
+ticket: <NN>-<slug>
 round: 1
-status: dispatched      # dispatched | implementing | escalated | integrating | reported
-items:
-  - id: 1
-    status: pending     # pending | running | done | failed | blocked
-    commit: null
-  - id: 2
-    status: pending
-    commit: null
+by: ops                   # ops | implementer
+commit: <sha>
 ---
 
-# Report: <spec title>
+# Report: <NN>: <Ticket title>
 
 ## Built
 
-- **1** — <one line>
-- **2** — <one line>
+<What now works, in a line or two.>
 
 ## Deviations
 
-- <What differs from the spec, and why. "None" if none.>
+<Anything different from the ticket, with the reason. "None" when there are none.>
 
 ## Invariant attestation
 
-Every invariant from the brief and the spec, one line each.
+- <invariant> — upheld
+- <invariant> — violated: <one line>
 
-- <invariant> — upheld | violated: <one line>
+## Verify
 
-## Verification
-
-`<verification command>` — <N passed, M failed>
+`<verify command>` — <N passed, M failed>
 
 <Failures only, trimmed.>
 
 ## Clarifications
 
-Every inbox answer from the human, verbatim.
-
-- **<inbox id>** Q: <question> — A: <answer>
+- **<inbox NNN>** Q: <question> — A: <answer, verbatim>
 
 ## Tier 0 log
 
-- <item> — <one line>
+- <one line per fix>
 
 ## Open questions and gaps
 
