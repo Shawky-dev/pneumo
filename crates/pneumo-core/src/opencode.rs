@@ -96,6 +96,26 @@ impl std::fmt::Display for ModelRef {
     }
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TokenUsage {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub reasoning: u64,
+    #[serde(default)]
+    pub cache: TokenCache,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TokenCache {
+    #[serde(default)]
+    pub read: u64,
+    #[serde(default)]
+    pub write: u64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionInfo {
     pub id: String,
@@ -103,8 +123,10 @@ pub struct SessionInfo {
     pub parent_id: Option<String>,
     pub agent: Option<String>,
     pub model: Option<ModelRef>,
-    /// US dollars, as Go meters it.
+    /// US dollars as reported by opencode; often zero for Go sessions.
     pub cost: f64,
+    #[serde(default)]
+    pub tokens: TokenUsage,
     pub title: Option<String>,
     /// `succeeded`, `failed` or `interrupted`, once a run ends.
     pub outcome: Option<String>,
@@ -141,12 +163,22 @@ pub struct ModelInfo {
     pub variants: Vec<ModelVariant>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ModelCost {
     #[serde(default)]
     pub input: f64,
     #[serde(default)]
     pub output: f64,
+    #[serde(default)]
+    pub cache: TokenCacheCost,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TokenCacheCost {
+    #[serde(default)]
+    pub read: f64,
+    #[serde(default)]
+    pub write: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -160,6 +192,18 @@ impl ModelInfo {
         self.cost
             .first()
             .is_none_or(|c| c.input == 0.0 && c.output == 0.0)
+    }
+
+    /// US dollars for a session's token usage at this model's base rate.
+    pub fn cost_of(&self, usage: &TokenUsage) -> f64 {
+        let Some(price) = self.cost.first() else {
+            return 0.0;
+        };
+        let per_million = |tokens: u64, rate: f64| tokens as f64 * rate / 1_000_000.0;
+        per_million(usage.input, price.input)
+            + per_million(usage.output + usage.reasoning, price.output)
+            + per_million(usage.cache.read, price.cache.read)
+            + per_million(usage.cache.write, price.cache.write)
     }
 }
 
@@ -522,6 +566,31 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["type"], "log.synced");
         assert_eq!(events[1]["seq"], 4);
+    }
+
+    #[test]
+    fn prices_usage_from_the_catalog() {
+        let info: ModelInfo = serde_json::from_value(serde_json::json!({
+            "providerID": "opencode-go",
+            "id": "test",
+            "cost": [{
+                "input": 0.15,
+                "output": 0.6,
+                "cache": { "read": 0.003, "write": 0.0 }
+            }],
+            "variants": []
+        }))
+        .unwrap();
+        let usage = TokenUsage {
+            input: 1_000_000,
+            output: 500_000,
+            reasoning: 500_000,
+            cache: TokenCache {
+                read: 1_000_000,
+                write: 0,
+            },
+        };
+        assert!((info.cost_of(&usage) - 0.753).abs() < 1e-9);
     }
 
     #[test]

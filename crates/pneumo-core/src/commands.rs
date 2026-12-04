@@ -478,9 +478,23 @@ pub fn floor(project: &Project, slug: &str, client: &Client) -> Result<Option<Fl
     let Some(session) = project.ops_session(slug) else {
         return Ok(None);
     };
+    // opencode 2.4.2 reports zero cost for Go sessions; price their tokens
+    // from the catalog so the measured usage still has a dollar value.
+    let catalog = client.models().unwrap_or_default();
+    let priced = |mut session: SessionInfo| {
+        if session.cost == 0.0
+            && let Some(model) = &session.model
+            && let Some(info) = catalog
+                .iter()
+                .find(|info| info.provider_id == model.provider_id && info.id == model.id)
+        {
+            session.cost = info.cost_of(&session.tokens);
+        }
+        session
+    };
     Ok(Some(Floor {
-        ops: client.session(&session)?,
-        workers: client.children(&session)?,
+        ops: priced(client.session(&session)?),
+        workers: client.children(&session)?.into_iter().map(priced).collect(),
         active: client.active()?,
     }))
 }
