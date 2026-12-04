@@ -74,7 +74,7 @@ Anything listed under Free choices is decided on the spot. Tier 1 and Tier 2 bot
 
 ## Inbox
 
-One question per file, from `templates/inbox.md`: kind, suggested tier, the affected ticket, the options, and a recommendation. Then `pneumo ask`. The human answers (the answer arrives as a message; log it verbatim under the report's Clarifications) or forwards it to the planner. The rest of the frontier keeps moving.
+Floor roles write one question per file, from `templates/inbox.md`: kind, suggested tier, the affected ticket, the options, and a recommendation. Then `pneumo ask`. The human answers (the answer arrives as a message; log it verbatim under the report's Clarifications) or forwards it to the planner. The rest of the frontier keeps moving. An upstairs implementer returns its question to the planner in its final reply instead.
 
 ## Report
 

@@ -42,6 +42,14 @@ enum Command {
     },
     /// Start the planner in the feature's worktree.
     Up,
+    /// Start the read-only web view and its HTTP API.
+    View {
+        /// Proxy the UI to Vite at PNEUMO_VITE_URL instead of serving the build.
+        #[arg(long)]
+        dev: bool,
+        #[arg(long, default_value_t = 4173)]
+        port: u16,
+    },
     /// Show the floor's models and budget under the pressure in force.
     Models,
     /// Show the feature's tickets, frontier and inbox.
@@ -143,6 +151,15 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             return Ok(());
         }
         Command::Up => return up(&project, cli.feature.as_deref()),
+        Command::View { dev, port } => {
+            let (project, slug) = view_target(&project, cli.feature.as_deref())?;
+            println!("pneumo view: http://127.0.0.1:{port}");
+            if dev {
+                println!("UI: http://127.0.0.1:5173 (proxied by the view server)");
+            }
+            return pneumo_web::serve(project, slug, cli.pressure, port, dev)
+                .map_err(commands::Error::Io);
+        }
         Command::Models => {
             let slug = project.feature_slug(cli.feature.as_deref()).ok();
             return print_models(&project, slug.as_deref(), cli.pressure);
@@ -213,6 +230,7 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         | Command::Init
         | Command::Feature { .. }
         | Command::Up
+        | Command::View { .. }
         | Command::Models => {
             unreachable!("handled above")
         }
@@ -244,6 +262,33 @@ fn up(project: &Project, feature: Option<&str>) -> Result<(), commands::Error> {
         .current_dir(&dir)
         .exec();
     Err(commands::Error::Io(format!("claude: {err}")))
+}
+
+/// The view runs in the feature worktree, so commands and paths match the
+/// branch even when `pneumo view` starts from the main checkout.
+fn view_target(
+    project: &Project,
+    feature: Option<&str>,
+) -> Result<(Project, String), commands::Error> {
+    let in_flight = setup::in_flight(project)?;
+    if let Some(name) = feature {
+        if let Some((slug, path)) = &in_flight
+            && slug == name
+        {
+            return Ok((Project { root: path.clone() }, slug.clone()));
+        }
+        project.feature_slug(Some(name))?;
+        return Ok((project.clone(), name.to_string()));
+    }
+    if let Ok(slug) = project.feature_slug(None) {
+        return Ok((project.clone(), slug));
+    }
+    match in_flight {
+        Some((slug, path)) => Ok((Project { root: path }, slug)),
+        None => Err(commands::Error::Refused(
+            "no feature in flight; run `pneumo feature start <name>` or pass --feature".into(),
+        )),
+    }
 }
 
 fn print_report(report: &Report) {

@@ -15,6 +15,7 @@ pub mod policy;
 pub mod setup;
 pub mod shell;
 pub mod tracker;
+pub mod view;
 
 #[cfg(test)]
 mod sync;

@@ -179,12 +179,18 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
 /// last match wins.
 fn governed_permissions(permissions: &[PermissionRule]) -> Vec<&PermissionRule> {
     let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
-    let mut rules: Vec<&PermissionRule> = permissions
+    let mut seen = std::collections::HashSet::new();
+    permissions
         .iter()
         .filter(|rule| governed.contains(&rule.action.as_str()))
-        .collect();
-    rules.dedup();
-    rules
+        .filter(|rule| {
+            seen.insert((
+                rule.action.as_str(),
+                rule.resource.as_str(),
+                rule.effect.as_str(),
+            ))
+        })
+        .collect()
 }
 
 /// Checks that opencode runs each floor agent here under exactly Pneumo's
@@ -576,9 +582,9 @@ pub fn retriage(project: &Project, slug: &str, number: u32) -> Result<(), Error>
     let _lock = tracker::Lock::acquire(&project.root)?;
     let feature = project.feature(slug)?;
     let t = ticket(&feature, number)?;
-    if t.status == Status::Claimed {
+    if t.status == Status::Claimed && t.meta.route == Route::Floor {
         return refused(format!(
-            "ticket {number:02} is being worked; retriage it once it resolves or asks"
+            "floor ticket {number:02} is being worked; retriage it once it resolves or asks"
         ));
     }
     tracker::set_ticket_status(&t.path, Status::NeedsTriage)?;
@@ -599,6 +605,13 @@ pub enum Wake {
 /// Waiting for the first approval is not an idle floor: the planner starts its
 /// waiter before asking the human to approve.
 fn floor_idle(feature: &Feature) -> bool {
+    if feature
+        .tickets
+        .iter()
+        .any(|t| t.status == Status::NeedsTriage)
+    {
+        return false;
+    }
     let floor: Vec<&feature::Ticket> = feature
         .tickets
         .iter()
@@ -852,7 +865,7 @@ mod tests {
             effect: "deny".into(),
             ..allow.clone()
         };
-        let permissions = vec![allow.clone(), allow.clone(), deny.clone()];
+        let permissions = vec![allow.clone(), deny.clone(), allow.clone()];
 
         assert_eq!(governed_permissions(&permissions), [&allow, &deny]);
     }
@@ -975,9 +988,9 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_initial_approval_is_not_floor_idle() {
+    fn waiting_for_any_approval_is_not_floor_idle() {
         let r = Repo::new();
-        r.ticket("01-login", "needs-triage", "src/auth/*");
+        r.ticket("01-login", "resolved", "src/auth/*");
         r.ticket("02-logout", "needs-triage", "src/logout/*");
         assert!(!floor_idle(&r.project.feature("auth").unwrap()));
     }
@@ -994,15 +1007,23 @@ mod tests {
     }
 
     #[test]
-    fn retriage_leaves_claimed_work_alone() {
+    fn retriage_leaves_claimed_floor_work_alone_but_requeues_upstairs() {
         let r = Repo::new();
         r.ticket("01-a", "claimed", "a/*");
         r.ticket("02-b", "needs-info", "b/*");
+        r.ticket("03-c", "claimed", "c/*");
+        let upstairs = r.dir.path().join(".scratch/auth/issues/03-c.md");
+        let text = fs::read_to_string(&upstairs)
+            .unwrap()
+            .replace("route: floor", "route: upstairs");
+        fs::write(&upstairs, text).unwrap();
         assert!(matches!(
             retriage(&r.project, "auth", 1),
             Err(Error::Refused(_))
         ));
         retriage(&r.project, "auth", 2).unwrap();
         assert_eq!(r.status(2), Status::NeedsTriage);
+        retriage(&r.project, "auth", 3).unwrap();
+        assert_eq!(r.status(3), Status::NeedsTriage);
     }
 }
