@@ -70,6 +70,21 @@ impl ModelRef {
     }
 }
 
+impl ModelRef {
+    /// opencode records an unspecified variant as `#default` in sessions.
+    pub fn equivalent_to(&self, other: &ModelRef) -> bool {
+        fn variant(model: &ModelRef) -> Option<&str> {
+            model
+                .variant
+                .as_deref()
+                .filter(|variant| *variant != "default")
+        }
+        self.provider_id == other.provider_id
+            && self.id == other.id
+            && variant(self) == variant(other)
+    }
+}
+
 impl std::fmt::Display for ModelRef {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.provider_id, self.id)?;

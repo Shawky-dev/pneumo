@@ -420,12 +420,16 @@ impl Floor {
     /// Sessions that ran on a model the plan doesn't name for their role.
     pub fn off_plan<'a>(&'a self, resolved: &Resolved) -> Vec<&'a SessionInfo> {
         let workers = [&resolved.worker.model, &resolved.worker_strong.model];
-        let ops = std::iter::once(&self.ops)
-            .filter(|s| s.model.as_ref().is_some_and(|m| m != &resolved.ops.model));
-        let workers = self
-            .workers
-            .iter()
-            .filter(move |s| s.model.as_ref().is_some_and(|m| !workers.contains(&m)));
+        let ops = std::iter::once(&self.ops).filter(|s| {
+            s.model
+                .as_ref()
+                .is_some_and(|m| !m.equivalent_to(&resolved.ops.model))
+        });
+        let workers = self.workers.iter().filter(move |s| {
+            s.model
+                .as_ref()
+                .is_some_and(|m| !workers.iter().any(|planned| m.equivalent_to(planned)))
+        });
         ops.chain(workers).collect()
     }
 }
@@ -819,7 +823,7 @@ mod tests {
         let normal =
             plans::resolve(&plans, &Default::default(), Some(Pressure::Normal), None).unwrap();
         let floor = Floor {
-            ops: session("ops", "opencode-go/qwen4-max"),
+            ops: session("ops", "opencode-go/qwen4-max#default"),
             workers: vec![
                 session("w1", "opencode-go/deepseek-v4.1-flash#high"),
                 session("w2", "opencode-go/step-5"),
