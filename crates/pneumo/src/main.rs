@@ -164,7 +164,7 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         }
         Command::Up => return up(&project, cli.feature.as_deref()),
         Command::View { dev, port } => {
-            let (project, slug) = view_target(&project, cli.feature.as_deref())?;
+            let (project, slug) = target(&project, cli.feature.as_deref())?;
             println!("pneumo view: http://127.0.0.1:{port}");
             if dev {
                 println!("UI: http://127.0.0.1:5173 (proxied by the view server)");
@@ -173,12 +173,14 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
                 .map_err(commands::Error::Io);
         }
         Command::Models => {
-            let slug = project.feature_slug(cli.feature.as_deref()).ok();
-            return print_models(&project, slug.as_deref(), cli.pressure);
+            return match target(&project, cli.feature.as_deref()) {
+                Ok((project, slug)) => print_models(&project, Some(&slug), cli.pressure),
+                Err(_) => print_models(&project, None, cli.pressure),
+            };
         }
         _ => {}
     }
-    let slug = project.feature_slug(cli.feature.as_deref())?;
+    let (project, slug) = target(&project, cli.feature.as_deref())?;
     match cli.command {
         Command::Status => {
             print_status(&project.feature(&slug)?);
@@ -347,12 +349,9 @@ fn statusline(wrap_file: Option<&Path>) -> Result<(), commands::Error> {
     Ok(())
 }
 
-/// The view runs in the feature worktree, so commands and paths match the
-/// branch even when `pneumo view` starts from the main checkout.
-fn view_target(
-    project: &Project,
-    feature: Option<&str>,
-) -> Result<(Project, String), commands::Error> {
+/// Every feature command acts in the feature's worktree, so it works the same
+/// from the main checkout as from inside the worktree.
+fn target(project: &Project, feature: Option<&str>) -> Result<(Project, String), commands::Error> {
     let in_flight = setup::in_flight(project)?;
     if let Some(name) = feature {
         if let Some((slug, path)) = &in_flight
