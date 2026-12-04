@@ -637,9 +637,9 @@ pub fn subscribe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planner::PlannerEntry;
     use std::fs;
     use std::path::Path;
-    use crate::planner::PlannerEntry;
     use ts_rs::Config;
 
     fn bindings() -> String {
