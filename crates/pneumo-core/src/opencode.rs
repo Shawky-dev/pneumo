@@ -42,6 +42,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/session/active"),
     ("GET", "/api/agent/{agentID}"),
     ("DELETE", "/api/debug/location"),
+    ("GET", "/api/model"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +110,41 @@ pub struct AgentInfo {
     pub model: Option<ModelRef>,
     pub steps: Option<u32>,
     pub permissions: Vec<PermissionRule>,
+}
+
+/// A model in opencode's catalog.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelInfo {
+    #[serde(rename = "providerID")]
+    pub provider_id: String,
+    pub id: String,
+    /// US dollars per million tokens; the first entry is the base price.
+    #[serde(default)]
+    pub cost: Vec<ModelCost>,
+    #[serde(default)]
+    pub variants: Vec<ModelVariant>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelCost {
+    #[serde(default)]
+    pub input: f64,
+    #[serde(default)]
+    pub output: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModelVariant {
+    pub id: String,
+}
+
+impl ModelInfo {
+    /// Free, or with no price at all.
+    pub fn is_free(&self) -> bool {
+        self.cost
+            .first()
+            .is_none_or(|c| c.input == 0.0 && c.output == 0.0)
+    }
 }
 
 pub struct NewSession<'a> {
@@ -186,6 +222,11 @@ impl Client {
     /// The sessions `parent` started: for ops, its workers.
     pub fn children(&self, parent: &str) -> Result<Vec<SessionInfo>, Error> {
         self.get("/api/session", &[("parentID", parent), ("limit", "500")])
+    }
+
+    /// Every model opencode can run.
+    pub fn models(&self) -> Result<Vec<ModelInfo>, Error> {
+        self.get("/api/model", &[])
     }
 
     /// Ids of the sessions running right now.
@@ -400,6 +441,23 @@ mod tests {
     }
 
     #[test]
+    fn model_info_fields_exist_in_the_recorded_api() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/opencode-api-2.4.2.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let required = fixture["Model.Info"]["required"].as_array().unwrap();
+        for field in ["providerID", "id", "cost", "variants"] {
+            assert!(
+                required.iter().any(|p| p == field),
+                "Model.Info lacks {field}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_model_refs() {
         let m = ModelRef::parse("opencode-go/deepseek-v4.1-flash#high").unwrap();
         assert_eq!(
@@ -453,6 +511,14 @@ mod tests {
     fn live_server_answers() {
         let client = Client::connect().unwrap();
         client.active().unwrap();
+        let catalog = client.models().unwrap();
+        let plans = crate::plans::Plans::load(Path::new("/nonexistent")).unwrap();
+        for pressure in crate::model::Pressure::ALL {
+            let resolved =
+                crate::plans::resolve(&plans, &Default::default(), Some(pressure), None).unwrap();
+            let problems = crate::plans::check_catalog(&resolved, &catalog);
+            assert!(problems.is_empty(), "{pressure}: {problems:?}");
+        }
         let build = client
             .agent("build", &std::env::temp_dir())
             .unwrap()

@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use crate::config::ProjectConfig;
 use crate::feature::{self, Feature, InboxItem};
-use crate::model::{InboxStatus, Route, Status};
+use crate::model::{InboxStatus, Mode, Pressure, Route, Status};
 use crate::opencode::{self, Client, NewSession, PermissionRule, SessionInfo};
+use crate::plans::{self, Plans, Resolved};
 use crate::policy::{self, Action, Effect, Role};
 use crate::{git, glob, tracker};
 
@@ -24,6 +25,8 @@ pub enum Error {
     Git(#[from] git::Error),
     #[error(transparent)]
     Opencode(#[from] opencode::Error),
+    #[error(transparent)]
+    Plans(#[from] plans::Error),
     #[error("{0}")]
     Io(String),
     /// The command was understood and refused; the message says why and what to do.
@@ -155,6 +158,12 @@ pub fn check_floor_agents(project: &Project, client: &Client) -> Result<(), Erro
                 "opencode has no `{name}` agent for this project; run `pneumo install`"
             ));
         };
+        if let Some(steps) = agent.steps {
+            return refused(format!(
+                "opencode's `{name}` agent here sets `steps: {steps}`; Go-backed agents run without it, \
+                 so remove it from the agent's config"
+            ));
+        }
         let extras = if role == Role::Ops {
             verify.as_slice()
         } else {
@@ -201,6 +210,61 @@ pub fn check_floor_agents(project: &Project, client: &Client) -> Result<(), Erro
     Ok(())
 }
 
+/// The floor's models and budget for `slug`: the pressure from `flag`, else
+/// the spec, else the project, else the plans' default.
+pub fn plan(
+    project: &Project,
+    slug: Option<&str>,
+    flag: Option<Pressure>,
+) -> Result<Resolved, Error> {
+    let plans = Plans::load(&Plans::path(&crate::setup::config_home()))?;
+    let config = ProjectConfig::load(&project.root).map_err(|e| Error::Io(e.to_string()))?;
+    let spec = match slug {
+        Some(slug) => project.feature(slug)?.spec.and_then(|s| s.meta.pressure),
+        None => None,
+    };
+    Ok(plans::resolve(&plans, &config, spec, flag)?)
+}
+
+/// Everything that must hold before the floor is sent work: the agents'
+/// rules, a plan whose models opencode offers and doesn't train on, and no
+/// yolo at low pressure.
+fn floor_ready(
+    project: &Project,
+    slug: &str,
+    flag: Option<Pressure>,
+    client: &Client,
+) -> Result<Resolved, Error> {
+    check_floor_agents(project, client)?;
+    let resolved = plan(project, Some(slug), flag)?;
+    let problems = plans::check_catalog(&resolved, &client.models()?);
+    if !problems.is_empty() {
+        return refused(format!(
+            "the {} plan can't run: {}",
+            resolved.pressure,
+            problems.join("; ")
+        ));
+    }
+    let yolo = project
+        .feature(slug)?
+        .spec
+        .is_some_and(|s| s.meta.mode == Mode::Yolo);
+    if yolo && resolved.pressure == Pressure::Low {
+        return refused("yolo mode needs pressure normal or above");
+    }
+    Ok(resolved)
+}
+
+/// The lines every message that starts floor work carries.
+fn brief(resolved: &Resolved) -> String {
+    format!(
+        "Models: worker = {}, worker-strong = {}. Dispatch each worker with its tier's model as the \
+         subagent tool's `model` parameter.\n\
+         Budget: {} verify runs per ticket, unless its frontmatter sets `budget`.\n",
+        resolved.worker.model, resolved.worker_strong.model, resolved.runs
+    )
+}
+
 /// Tells the floor that `approved` tickets are ready: a HANDOFF to a new ops
 /// session the first time, a follow-up to the same session after that.
 /// Upstairs tickets stay with the planner. Returns the ops session id, or
@@ -209,6 +273,7 @@ pub fn handoff(
     project: &Project,
     slug: &str,
     approved: &[u32],
+    flag: Option<Pressure>,
     client: &Client,
 ) -> Result<Option<String>, Error> {
     let feature = project.feature(slug)?;
@@ -221,12 +286,13 @@ pub fn handoff(
     if floor.is_empty() {
         return Ok(None);
     }
-    check_floor_agents(project, client)?;
+    let resolved = floor_ready(project, slug, flag, client)?;
     let floor = floor.join(", ");
     match project.ops_session(slug) {
         Some(session) => {
             let text = format!(
-                "MORE TICKETS READY for feature `{slug}`: {floor}. Add them to the frontier you're working."
+                "MORE TICKETS READY for feature `{slug}`: {floor}. Add them to the frontier you're working.\n{}",
+                brief(&resolved)
             );
             client.prompt(&session, &text)?;
             Ok(Some(session))
@@ -238,8 +304,9 @@ pub fn handoff(
             if let Some(conventions) = project.conventions() {
                 text.push_str(&format!("Conventions: {}\n", conventions.display()));
             }
+            text.push_str(&brief(&resolved));
             text.push_str("Work the frontier as your steps describe.");
-            start_ops(project, slug, client, &text).map(Some)
+            start_ops(project, slug, &resolved, client, &text).map(Some)
         }
     }
 }
@@ -247,8 +314,13 @@ pub fn handoff(
 /// Starts a fresh ops session on the feature, replacing any previous one.
 /// The tracker on disk is the whole hand-over: claimed tickets show what the
 /// last session was doing.
-pub fn resume(project: &Project, slug: &str, client: &Client) -> Result<String, Error> {
-    check_floor_agents(project, client)?;
+pub fn resume(
+    project: &Project,
+    slug: &str,
+    flag: Option<Pressure>,
+    client: &Client,
+) -> Result<String, Error> {
+    let resolved = floor_ready(project, slug, flag, client)?;
     if let Some(previous) = project.ops_session(slug)
         && client.active()?.contains(&previous)
     {
@@ -257,15 +329,22 @@ pub fn resume(project: &Project, slug: &str, client: &Client) -> Result<String, 
     let text = format!(
         "RESUME: feature `{slug}`. A previous ops session stopped part-way. Read .scratch/{slug}/: \
          claimed tickets are yours to finish (their commits and reports show how far they got), \
-         then work the frontier as your steps describe."
+         then work the frontier as your steps describe.\n{}",
+        brief(&resolved)
     );
-    start_ops(project, slug, client, &text)
+    start_ops(project, slug, &resolved, client, &text)
 }
 
-fn start_ops(project: &Project, slug: &str, client: &Client, text: &str) -> Result<String, Error> {
+fn start_ops(
+    project: &Project,
+    slug: &str,
+    resolved: &Resolved,
+    client: &Client,
+    text: &str,
+) -> Result<String, Error> {
     let session = client.create_session(&NewSession {
         agent: "ops",
-        model: None,
+        model: Some(resolved.ops.model.clone()),
         directory: &project.root,
         title: format!("pneumo: {slug}"),
     })?;
@@ -327,6 +406,18 @@ pub struct Floor {
 impl Floor {
     pub fn cost(&self) -> f64 {
         self.ops.cost + self.workers.iter().map(|w| w.cost).sum::<f64>()
+    }
+
+    /// Sessions that ran on a model the plan doesn't name for their role.
+    pub fn off_plan<'a>(&'a self, resolved: &Resolved) -> Vec<&'a SessionInfo> {
+        let workers = [&resolved.worker.model, &resolved.worker_strong.model];
+        let ops = std::iter::once(&self.ops)
+            .filter(|s| s.model.as_ref().is_some_and(|m| m != &resolved.ops.model));
+        let workers = self
+            .workers
+            .iter()
+            .filter(move |s| s.model.as_ref().is_some_and(|m| !workers.contains(&m)));
+        ops.chain(workers).collect()
     }
 }
 
@@ -653,25 +744,17 @@ mod tests {
         assert_eq!(r.status(1), Status::Claimed);
     }
 
-    /// opencode resolves the repo's agent files as Pneumo's rules, and a
-    /// project rule appended to ops is caught. Talks to the real server:
+    /// The installed agents carry Pneumo's rules, and a project rule appended
+    /// to ops is caught. Needs `pneumo install`; talks to the real server:
     /// `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn live_floor_agents_must_carry_exactly_the_policy_rules() {
         let r = Repo::new();
-        let agents = r.dir.path().join(".opencode/agents");
-        fs::create_dir_all(&agents).unwrap();
-        for name in ["ops", "worker", "worker-strong"] {
-            let source = format!(
-                "{}/../../opencode/agents/{name}.md",
-                env!("CARGO_MANIFEST_DIR")
-            );
-            fs::copy(source, agents.join(format!("{name}.md"))).unwrap();
-        }
         let client = Client::connect().unwrap();
         let installed = check_floor_agents(&r.project, &client);
 
+        fs::create_dir_all(r.dir.path().join(".opencode")).unwrap();
         fs::write(
             r.dir.path().join(".opencode/opencode.json"),
             r#"{ "agents": { "ops": { "permissions": [ {"action": "shell", "resource": "*", "effect": "allow"} ] } } }"#,
@@ -685,6 +768,33 @@ mod tests {
         installed.unwrap();
         let err = overridden.unwrap_err().to_string();
         assert!(err.contains("`shell * allow`"), "{err}");
+    }
+
+    #[test]
+    fn off_plan_flags_sessions_on_models_the_plan_doesnt_name() {
+        let session = |id: &str, model: &str| -> SessionInfo {
+            let model = opencode::ModelRef::parse(model).unwrap();
+            serde_json::from_value(serde_json::json!({ "id": id, "cost": 0.0, "model": model }))
+                .unwrap()
+        };
+        let plans = Plans::load(Path::new("/nonexistent")).unwrap();
+        let normal =
+            plans::resolve(&plans, &Default::default(), Some(Pressure::Normal), None).unwrap();
+        let floor = Floor {
+            ops: session("ops", "opencode-go/qwen4-max"),
+            workers: vec![
+                session("w1", "opencode-go/deepseek-v4.1-flash#high"),
+                session("w2", "opencode-go/step-5"),
+                session("w3", "opencode-go/deepseek-v4.1-flash"),
+            ],
+            active: vec![],
+        };
+        let flagged: Vec<&str> = floor
+            .off_plan(&normal)
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(flagged, ["w3"]);
     }
 
     #[test]

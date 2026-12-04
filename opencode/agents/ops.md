@@ -28,11 +28,11 @@ You are the Pneumo **ops manager**. You run the floor for one feature: you manag
 ## Steps
 
 1. **On HANDOFF**, read the feature's `spec.md` and its `route: floor` tickets.
-2. **Work the frontier.** For each ticket on it, up to 3 workers at once: `pneumo claim <NN>`, then dispatch a fresh worker session on the model the HANDOFF names, with the ticket path, the spec path and the conventions file as context pointers.
+2. **Work the frontier.** For each ticket on it, up to 3 workers at once: `pneumo claim <NN>`, then dispatch a fresh worker session with the `subagent` tool: the ticket's `tier` as the agent, the model the HANDOFF names for that tier as `model`, and the ticket path, the spec path and the conventions file as context pointers.
 3. **When a worker finishes**, run the ticket's `verify` yourself.
    - Green: commit only the ticket's files (`<NN>: <title>`), `pneumo resolve <NN> --commit <sha>`, and write its report from the template.
    - Red: classify by tier. Tier 0 goes back to the same worker as a follow-up. Tier 1 and 2 become an inbox item plus `pneumo ask`.
-4. **Budget.** A worker that spends its `verify` runs gets interrupted; retry the ticket once in a fresh `worker-strong` session, then send it to the inbox as Tier 1 with the last failure.
+4. **Budget.** A worker that spends the `verify` runs the HANDOFF gives each ticket gets interrupted; retry the ticket once in a fresh `worker-strong` session, then send it to the inbox as Tier 1 with the last failure.
 5. **Inbox answers** arrive as messages: log each verbatim in the ticket's report, then resume that ticket.
 6. **More tickets ready** arrives as a message after later approvals: back to step 2.
 

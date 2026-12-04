@@ -90,6 +90,15 @@
     "location"
    ],
    "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/api/model",
+   "query": [
+    "location",
+    "types"
+   ],
+   "body": null
   }
  ],
  "Session.Info": {
@@ -142,6 +151,43 @@
    "name",
    "permissions",
    "request"
+  ]
+ },
+ "Model.Info": {
+  "properties": [
+   "body",
+   "canonical",
+   "capabilities",
+   "compatibility",
+   "cost",
+   "enabled",
+   "experimental",
+   "family",
+   "headers",
+   "id",
+   "limit",
+   "modelID",
+   "name",
+   "package",
+   "providerID",
+   "settings",
+   "status",
+   "time",
+   "type",
+   "variants"
+  ],
+  "required": [
+   "capabilities",
+   "cost",
+   "enabled",
+   "id",
+   "limit",
+   "modelID",
+   "name",
+   "providerID",
+   "status",
+   "time",
+   "variants"
   ]
  }
 }

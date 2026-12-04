@@ -17,6 +17,7 @@ fn repo_file(relative: &str) -> String {
 
 #[derive(Debug, PartialEq, Deserialize)]
 struct AgentFile {
+    model: String,
     permissions: Vec<FileRule>,
 }
 
@@ -44,6 +45,29 @@ fn opencode_agents_carry_the_policy_rules() {
         assert_eq!(
             file.permissions, expected,
             "opencode/agents/{name}.md: permissions must be policy::rules(Role::{role:?}), in order"
+        );
+    }
+}
+
+/// The agent files hold the `normal` plan's models, the fallback when
+/// Pneumo isn't in the loop.
+#[test]
+fn opencode_agents_default_to_the_normal_plan() {
+    let plans = crate::plans::Plans::load(std::path::Path::new("/nonexistent")).unwrap();
+    let normal = crate::plans::resolve(
+        &plans,
+        &Default::default(),
+        Some(crate::model::Pressure::Normal),
+        None,
+    )
+    .unwrap();
+    for (name, choice) in normal.choices() {
+        let text = repo_file(&format!("opencode/agents/{name}.md"));
+        let file: AgentFile = serde_norway::from_str(doc::split(&text).0.unwrap()).unwrap();
+        assert_eq!(
+            file.model,
+            choice.model.to_string(),
+            "opencode/agents/{name}.md"
         );
     }
 }

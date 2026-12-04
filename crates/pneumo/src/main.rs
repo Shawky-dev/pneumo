@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use pneumo_core::commands::{self, Project, Wake};
 use pneumo_core::feature::Feature;
 use pneumo_core::hook::{self, Decision, HookInput};
+use pneumo_core::model::Pressure;
 use pneumo_core::opencode::Client;
 use pneumo_core::setup::{self, Outcome, Report};
 
@@ -17,6 +18,9 @@ struct Cli {
     /// The feature to act on. Defaults to the checked-out pneumo/<feature> branch.
     #[arg(long, global = true)]
     feature: Option<String>,
+    /// The pressure plan for floor sessions started by this command: low, normal, high or max.
+    #[arg(long, global = true)]
+    pressure: Option<Pressure>,
     #[command(subcommand)]
     command: Command,
 }
@@ -38,6 +42,8 @@ enum Command {
     },
     /// Start the planner in the feature's worktree.
     Up,
+    /// Show the floor's models and budget under the pressure in force.
+    Models,
     /// Show the feature's tickets, frontier and inbox.
     Status,
     /// Approve needs-triage tickets: all of them, or the numbers given.
@@ -126,20 +132,26 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             return Ok(());
         }
         Command::Up => return up(&project, cli.feature.as_deref()),
+        Command::Models => {
+            let slug = project.feature_slug(cli.feature.as_deref()).ok();
+            return print_models(&project, slug.as_deref(), cli.pressure);
+        }
         _ => {}
     }
     let slug = project.feature_slug(cli.feature.as_deref())?;
     match cli.command {
         Command::Status => {
             print_status(&project.feature(&slug)?);
-            print_floor(&project, &slug);
+            print_floor(&project, &slug, cli.pressure);
         }
         Command::Approve { tickets } => {
             let approved = commands::approve(&project, &slug, &tickets)?;
             println!("approved {}", numbers(&approved));
             let handed = Client::connect()
                 .map_err(commands::Error::from)
-                .and_then(|client| commands::handoff(&project, &slug, &approved, &client));
+                .and_then(|client| {
+                    commands::handoff(&project, &slug, &approved, cli.pressure, &client)
+                });
             match handed {
                 Ok(Some(session)) => println!("handed to ops ({session})"),
                 Ok(None) => println!("no floor tickets; the planner dispatches upstairs ones"),
@@ -166,7 +178,7 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             println!("answered inbox {inbox}");
         }
         Command::Resume => {
-            let session = commands::resume(&project, &slug, &Client::connect()?)?;
+            let session = commands::resume(&project, &slug, cli.pressure, &Client::connect()?)?;
             println!("ops resumed ({session})");
         }
         Command::Forward { inbox } => {
@@ -186,7 +198,11 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             }
         },
         Command::Hook { .. } => unreachable!("handled before run"),
-        Command::Install { .. } | Command::Init | Command::Feature { .. } | Command::Up => {
+        Command::Install { .. }
+        | Command::Init
+        | Command::Feature { .. }
+        | Command::Up
+        | Command::Models => {
             unreachable!("handled above")
         }
     }
@@ -267,7 +283,7 @@ fn print_status(feature: &Feature) {
 }
 
 /// The floor's sessions and cost, when opencode is reachable.
-fn print_floor(project: &Project, slug: &str) {
+fn print_floor(project: &Project, slug: &str, pressure: Option<Pressure>) {
     let floor = Client::connect()
         .map_err(commands::Error::from)
         .and_then(|client| commands::floor(project, slug, &client));
@@ -292,10 +308,56 @@ fn print_floor(project: &Project, slug: &str) {
                     .count(),
                 floor.cost()
             );
+            if let Ok(resolved) = commands::plan(project, Some(slug), pressure) {
+                for session in floor.off_plan(&resolved) {
+                    let model = session.model.as_ref().map(ToString::to_string);
+                    println!(
+                        "  off plan: session {} ran on {}, not a {} model",
+                        session.id,
+                        model.as_deref().unwrap_or("?"),
+                        resolved.pressure
+                    );
+                }
+            }
         }
         Ok(None) => println!("floor: not handed off yet"),
         Err(e) => println!("floor: unknown ({e})"),
     }
+}
+
+/// The plan in force, and whether opencode can run it.
+fn print_models(
+    project: &Project,
+    slug: Option<&str>,
+    pressure: Option<Pressure>,
+) -> Result<(), commands::Error> {
+    let resolved = commands::plan(project, slug, pressure)?;
+    println!(
+        "pressure {} (from {})",
+        resolved.pressure,
+        resolved.source.as_str()
+    );
+    for (category, choice) in resolved.choices() {
+        let pinned = if choice.pinned { "  (pinned)" } else { "" };
+        println!("  {category:<14} {}{pinned}", choice.model);
+    }
+    println!(
+        "  {:<14} {} verify runs per ticket",
+        "budget", resolved.runs
+    );
+    match Client::connect().and_then(|client| client.models()) {
+        Ok(catalog) => {
+            let problems = pneumo_core::plans::check_catalog(&resolved, &catalog);
+            if problems.is_empty() {
+                println!("opencode offers every model, all paid");
+            }
+            for problem in problems {
+                println!("  problem: {problem}");
+            }
+        }
+        Err(e) => println!("catalog unchecked: {e}"),
+    }
+    Ok(())
 }
 
 fn numbers(ns: &[u32]) -> String {

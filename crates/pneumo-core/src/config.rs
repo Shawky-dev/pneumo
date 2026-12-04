@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::model::Pressure;
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
@@ -13,6 +15,20 @@ pub struct ProjectConfig {
     /// include them.
     #[serde(default)]
     pub verify_commands: Vec<String>,
+    /// The project's pressure, unless the spec or `--pressure` names one.
+    #[serde(default)]
+    pub pressure: Option<Pressure>,
+    /// Models pinned for this project; a pin beats the pressure plan.
+    #[serde(default)]
+    pub pins: Pins,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Pins {
+    pub ops: Option<String>,
+    pub worker: Option<String>,
+    pub worker_strong: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -86,6 +86,7 @@ macro_rules! spelled {
 spelled!(Route { Floor => "floor", Upstairs => "upstairs" });
 spelled!(Tier { Worker => "worker", WorkerStrong => "worker-strong" });
 spelled!(Mode { Normal => "normal", Yolo => "yolo" });
+spelled!(Pressure { Low => "low", Normal => "normal", High => "high", Max => "max" });
 spelled!(Verdict { Pending => "pending", Accepted => "accepted", Rework => "rework" });
 spelled!(InboxKind { Clarify => "clarify", Escalate => "escalate" });
 spelled!(InboxStatus { Open => "open", Answered => "answered", Forwarded => "forwarded" });
@@ -120,6 +121,26 @@ pub enum Pressure {
     Normal,
     High,
     Max,
+}
+
+impl Pressure {
+    pub const ALL: [Pressure; 4] = [
+        Pressure::Low,
+        Pressure::Normal,
+        Pressure::High,
+        Pressure::Max,
+    ];
+}
+
+impl FromStr for Pressure {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Pressure::ALL
+            .into_iter()
+            .find(|p| p.as_str() == s)
+            .ok_or_else(|| format!("`{s}`: pressure is low, normal, high or max"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]

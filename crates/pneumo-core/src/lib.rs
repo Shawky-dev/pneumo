@@ -10,6 +10,7 @@ pub mod glob;
 pub mod hook;
 pub mod model;
 pub mod opencode;
+pub mod plans;
 pub mod policy;
 pub mod setup;
 pub mod shell;

@@ -166,10 +166,10 @@ Each category is an agent. The **pressure** plan picks the floor's models, reaso
 
 All floor models are `opencode-go/<id>`.
 
-- Plans live in `~/.config/pneumo/plans.toml`, editable. A project's committed `.pneumo/config.toml` may **pin** a category; a pin beats the plan.
-- Pressure is set globally, per project, per feature (`--pressure`) or in the spec (`pressure:`); narrowest wins; changes apply to sessions started afterwards.
-- The core sets the ops model at session creation; HANDOFF names each ticket's model; the core reads each worker session afterwards and flags any that ran on a different model (opencode #51071).
-- **Refused by policy:** free, `-contributor` and non-`opencode-go/` models; `steps:` on any Go-backed agent. Pay-as-you-go is off. `hy4-flash`, `glm-5.4` and `minimax-m4` are in no plan until independent evidence exists. Kimi K3.1 Pro would take `ops` and `worker-strong` in `max` if Go enables it.
+- The plans above are built in. `~/.config/pneumo/plans.toml` overrides any field (`[high] worker = "opencode-go/step-5"`, `runs = 4`) and the default pressure (`default = "high"`). A project's committed `.pneumo/config.toml` may **pin** a category (`[pins] worker = "…"`); a pin beats the plan. `pneumo models` shows the plan in force and whether opencode can run it.
+- Pressure comes from `--pressure`, else the spec's `pressure:`, else `.pneumo/config.toml`, else the plans' default. Changes apply to sessions started afterwards.
+- The core sets the ops model at session creation. HANDOFF, "more tickets ready" and RESUME name the worker models and the budget, and ops passes the model as the `subagent` tool's `model` parameter. `pneumo status` flags any session that ran on a model the plan doesn't name for its role (opencode #51071).
+- **Refused by policy:** free, `-contributor` and non-`opencode-go/` models; `steps:` on any Go-backed agent. Names are checked when the plan resolves; before any new ops session, opencode's model catalog confirms each model exists, has a price and offers the variant named, and the floor agents are checked for `steps`. Pay-as-you-go is off. `hy4-flash`, `glm-5.4` and `minimax-m4` are in no plan until independent evidence exists. Kimi K3.1 Pro would take `ops` and `worker-strong` in `max` if Go enables it.
 - **Cost is measured, not reported.** The core reads real Go costs from opencode's session messages: cost per ticket and per feature. Claude-side cost is approximate. Cost per *resolved* ticket is the evidence for tuning plans.
 - Agent files keep defaults only, as a fallback when Pneumo isn't in the loop.
 
