@@ -74,6 +74,14 @@
    "path": "/api/session/active",
    "query": [],
    "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/api/agent/{agentID}",
+   "query": [
+    "location"
+   ],
+   "body": null
   }
  ],
  "Session.Info": {
@@ -102,6 +110,30 @@
    "projectID",
    "time",
    "tokens"
+  ]
+ },
+ "Agent.Info": {
+  "properties": [
+   "color",
+   "description",
+   "hidden",
+   "id",
+   "instructions",
+   "mode",
+   "model",
+   "name",
+   "permissions",
+   "request",
+   "steps",
+   "system"
+  ],
+  "required": [
+   "hidden",
+   "id",
+   "mode",
+   "name",
+   "permissions",
+   "request"
   ]
  }
 }

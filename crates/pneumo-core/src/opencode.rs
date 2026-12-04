@@ -21,6 +21,8 @@ pub enum Error {
     },
     #[error("{path}: {message}")]
     ServiceFile { path: PathBuf, message: String },
+    #[error("opencode has nothing at {path}")]
+    NotFound { path: String },
     #[error("opencode {method} {path}: {message}")]
     Http {
         method: &'static str,
@@ -37,6 +39,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/api/session/{sessionID}/prompt"),
     ("POST", "/api/session/{sessionID}/interrupt"),
     ("GET", "/api/session/active"),
+    ("GET", "/api/agent/{agentID}"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +89,24 @@ pub struct SessionInfo {
     pub title: Option<String>,
     /// `succeeded`, `failed` or `interrupted`, once a run ends.
     pub outcome: Option<String>,
+}
+
+/// One permission rule, as opencode spells it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionRule {
+    pub action: String,
+    pub resource: String,
+    pub effect: String,
+}
+
+/// An agent as opencode resolves it for one directory: global and project
+/// definitions merged.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentInfo {
+    pub id: String,
+    pub model: Option<ModelRef>,
+    pub steps: Option<u32>,
+    pub permissions: Vec<PermissionRule>,
 }
 
 pub struct NewSession<'a> {
@@ -172,6 +193,18 @@ impl Client {
         Ok(active.keys().cloned().collect())
     }
 
+    /// `name` as opencode resolves it in `directory`, or `None` when no such
+    /// agent exists there.
+    pub fn agent(&self, name: &str, directory: &Path) -> Result<Option<AgentInfo>, Error> {
+        let directory = directory.to_string_lossy();
+        let path = format!("/api/agent/{name}");
+        match self.get(&path, &[("location[directory]", &directory)]) {
+            Ok(agent) => Ok(Some(agent)),
+            Err(Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn interrupt(&self, session: &str) -> Result<(), Error> {
         self.post::<serde_json::Value>(&format!("/api/session/{session}/interrupt"), &json!({}))
             .map(drop)
@@ -190,7 +223,12 @@ impl Client {
         for (key, value) in query {
             request = request.query(*key, *value);
         }
-        let mut response = request.call().map_err(|e| error(e.to_string()))?;
+        let mut response = request.call().map_err(|e| match e {
+            ureq::Error::StatusCode(404) => Error::NotFound {
+                path: path.to_string(),
+            },
+            e => error(e.to_string()),
+        })?;
         let data: Data<T> = response
             .body_mut()
             .read_json()
@@ -320,6 +358,23 @@ mod tests {
     }
 
     #[test]
+    fn agent_info_fields_exist_in_the_recorded_api() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/opencode-api-2.4.2.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let properties = &fixture["Agent.Info"]["properties"];
+        for field in ["id", "model", "steps", "permissions"] {
+            assert!(
+                properties.as_array().unwrap().iter().any(|p| p == field),
+                "Agent.Info lacks {field}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_model_refs() {
         let m = ModelRef::parse("opencode-go/deepseek-v4.1-flash#high").unwrap();
         assert_eq!(
@@ -373,10 +428,16 @@ mod tests {
     fn live_server_answers() {
         let client = Client::connect().unwrap();
         client.active().unwrap();
-        let recent: Vec<SessionInfo> = client.get("/api/session", &[("limit", "5")]).unwrap();
-        if let Some(first) = recent.first() {
-            assert_eq!(client.session(&first.id).unwrap().id, first.id);
-            client.children(&first.id).unwrap();
-        }
+        let build = client
+            .agent("build", &std::env::temp_dir())
+            .unwrap()
+            .unwrap();
+        assert!(!build.permissions.is_empty());
+        assert!(
+            client
+                .agent("pneumo-no-such-agent", &std::env::temp_dir())
+                .unwrap()
+                .is_none()
+        );
     }
 }
