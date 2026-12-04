@@ -20,6 +20,33 @@
   const openInbox = $derived(
     dashboard?.inbox.filter((item) => item.status === "open") ?? [],
   );
+  const providers = $derived(
+    dashboard
+      ? [
+          { name: "Claude", usage: dashboard.usage.claude },
+          { name: "opencode", usage: dashboard.usage.opencode },
+        ]
+      : [],
+  );
+
+  function liveWindows(windows: Dashboard["usage"]["claude"]["windows"]) {
+    const now = Date.now() / 1000;
+    return windows.filter((window) => !window.resets_at || window.resets_at > now);
+  }
+
+  function resetLabel(seconds: number | null) {
+    if (!seconds) return "";
+    return new Date(seconds * 1000).toLocaleString([], {
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function money(cost: number | null) {
+    if (cost === null) return "cost unavailable";
+    return `$${cost > 0 && cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
+  }
 
   async function refresh() {
     try {
@@ -113,7 +140,7 @@
         <span>open inbox</span>
       </div>
       <div>
-        <strong>${dashboard.floor.cost.toFixed(2)}</strong>
+        <strong>{money(dashboard.floor.cost)}</strong>
         <span>floor cost</span>
       </div>
       <div class="floor-state">
@@ -125,6 +152,33 @@
           {/if}
         </span>
       </div>
+    </section>
+
+    <section class="usage">
+      {#each providers as provider (provider.name)}
+        <article class="provider">
+          <header>
+            <h2>{provider.name}</h2>
+            <strong>{money(provider.usage.cost)}</strong>
+          </header>
+          {#each liveWindows(provider.usage.windows) as window (window.label)}
+            <div class="meter" class:limited={window.limited}>
+              <span>{window.label}</span>
+              <div class="track">
+                <div
+                  class="fill"
+                  class:hot={window.used_percentage >= 80}
+                  style={`width: ${Math.min(100, window.used_percentage)}%`}
+                ></div>
+              </div>
+              <strong>{Math.round(window.used_percentage)}%</strong>
+              <small>{resetLabel(window.resets_at)}</small>
+            </div>
+          {:else}
+            <p class="empty">{provider.usage.detail || "No limit window reported."}</p>
+          {/each}
+        </article>
+      {/each}
     </section>
 
     <div class="columns">
@@ -401,6 +455,71 @@
     font-size: 0.75rem;
   }
 
+  .usage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+    margin-bottom: 1rem;
+  }
+
+  .provider {
+    border: 1px solid #343b40;
+    background: #15191c;
+    padding: 0.8rem 1rem;
+  }
+
+  .provider > header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    margin-bottom: 0.55rem;
+  }
+
+  .provider > header strong {
+    color: #d7a75d;
+    font: 600 0.9rem/1 ui-monospace, monospace;
+  }
+
+  .meter {
+    display: grid;
+    grid-template-columns: 3.8rem minmax(0, 1fr) 2.5rem auto;
+    gap: 0.55rem;
+    align-items: center;
+    padding: 0.22rem 0;
+    color: #9aa3a8;
+    font-size: 0.72rem;
+  }
+
+  .meter > strong {
+    color: #e7e3da;
+    text-align: right;
+    font: 600 0.72rem/1 ui-monospace, monospace;
+  }
+
+  .meter > small {
+    min-width: 7.5rem;
+    text-align: right;
+    color: #69757c;
+  }
+
+  .track {
+    height: 0.38rem;
+    overflow: hidden;
+    background: #262d31;
+    border-radius: 999px;
+  }
+
+  .fill {
+    height: 100%;
+    background: #d7a75d;
+  }
+
+  .fill.hot,
+  .limited .fill {
+    background: #e06c6c;
+  }
+
   .columns {
     display: grid;
     grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
@@ -631,9 +750,9 @@
       grid-column: span 2;
     }
 
+    .usage,
     .columns {
       grid-template-columns: 1fr;
     }
-
   }
 </style>

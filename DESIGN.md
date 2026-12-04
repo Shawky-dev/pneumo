@@ -175,7 +175,8 @@ All floor models are `opencode-go/<id>`.
 - Pressure comes from `--pressure`, else the spec's `pressure:`, else `.pneumo/config.toml`, else the plans' default. Changes apply to sessions started afterwards.
 - The core sets the ops model at session creation. HANDOFF, "more tickets ready" and RESUME name the worker models and the budget, and ops passes the model as the `subagent` tool's `model` parameter. `pneumo status` flags any session that ran on a model the plan doesn't name for its role (opencode #51071).
 - **Refused by policy:** free, `-contributor` and non-`opencode-go/` models; `steps:` on any Go-backed agent. Names are checked when the plan resolves; before any new ops session, opencode's model catalog confirms each model exists, has a price and offers the variant named, and the floor agents are checked for `steps`. Pay-as-you-go is off. `hy4-flash`, `glm-5.4` and `minimax-m4` are in no plan until independent evidence exists. Kimi K3.1 Pro would take `ops` and `worker-strong` in `max` if Go enables it.
-- **Cost is measured, not reported.** The core prices each session's token usage from opencode's messages at catalog rates: cost per ticket and per feature. Real invoice reconciliation remains open. Claude-side cost is approximate. Cost per *resolved* ticket is the evidence for tuning plans.
+- **Cost is measured, not reported.** The core prices each session's token usage from opencode's messages at catalog rates: cost per ticket and per feature. Real invoice reconciliation remains open. Claude-side cost comes from the status-line's session estimate. Cost per *resolved* ticket is the evidence for tuning plans.
+- **Limits live beside cost.** The view shows each provider's windows: Claude's 5-hour and weekly percentages from a session-only status-line wrapper, and Go's rolling, weekly and monthly percentages from opencode's local usage endpoint.
 - Agent files keep defaults only, as a fallback when Pneumo isn't in the loop.
 
 ## 13. The tool
@@ -188,7 +189,7 @@ Rust. A Cargo workspace:
 
 Rules: **every user action is a core command first** (if it isn't reachable from the CLI, it doesn't exist); **the core is a library, not a daemon**; **one boundary module talks to opencode** over HTTP (`ureq`, Basic auth from `$XDG_STATE_HOME/opencode/service.json`, a handful of hand-written endpoints, each checked against a recorded copy of the installed version's API).
 
-**The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies HTTP to Vite, while HMR's websocket connects directly to Vite. A future TUI (`ratatui`) is one more crate.
+**The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies HTTP to Vite, while HMR's websocket connects directly to Vite. `pneumo up` passes a session-only status-line override that records Claude's cost and limits, then passes the same JSON to the user's existing status-line command. A future TUI (`ratatui`) is one more crate.
 
 ## 14. Packaging
 
@@ -226,6 +227,7 @@ Still open:
 - Region preflight. The model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
 - Durable log payload retention. The installed opencode service returned only the `log.synced` watermark; status snapshots carry progress until retention is enabled.
 - Dev HMR through `pneumo view --dev`; the HTTP proxy works, and Vite's websocket remains a direct connection to port 5173.
+- Usage freshness. Claude limits update only from an active planner's status line, Claude cost is that session's estimate, and the opencode usage route is undocumented and percentage-only.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.
 - **You:** "Allow paid endpoints that train on request data" is off in the opencode Go Console.
 

@@ -43,6 +43,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/agent/{agentID}"),
     ("DELETE", "/api/debug/location"),
     ("GET", "/api/experimental/session/{sessionID}/log"),
+    ("GET", "/api/experimental/usage/limits"),
     ("GET", "/api/model"),
 ];
 
@@ -138,6 +139,26 @@ pub struct PermissionRule {
     pub action: String,
     pub resource: String,
     pub effect: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsageLimits {
+    pub go: Option<GoUsage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GoUsage {
+    pub rolling: AllowanceWindow,
+    pub weekly: AllowanceWindow,
+    pub monthly: AllowanceWindow,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AllowanceWindow {
+    pub percent: f64,
+    pub limited: bool,
+    #[serde(rename = "resetsAt")]
+    pub resets_at: i64,
 }
 
 /// An agent as opencode resolves it for one directory: global and project
@@ -287,6 +308,11 @@ impl Client {
     /// Every model opencode can run.
     pub fn models(&self) -> Result<Vec<ModelInfo>, Error> {
         self.get("/api/model", &[])
+    }
+
+    /// Go allowance percentages for the rolling, weekly and monthly windows.
+    pub fn usage_limits(&self) -> Result<UsageLimits, Error> {
+        self.get("/api/experimental/usage/limits", &[])
     }
 
     /// Ids of the sessions running right now.
@@ -566,6 +592,21 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["type"], "log.synced");
         assert_eq!(events[1]["seq"], 4);
+    }
+
+    #[test]
+    fn reads_go_usage_windows() {
+        let limits: UsageLimits = serde_json::from_value(serde_json::json!({
+            "go": {
+                "rolling": {"percent": 75, "limited": false, "resetsAt": 1000},
+                "weekly": {"percent": 30, "limited": false, "resetsAt": 2000},
+                "monthly": {"percent": 15, "limited": false, "resetsAt": 3000}
+            }
+        }))
+        .unwrap();
+        let go = limits.go.unwrap();
+        assert_eq!(go.rolling.percent, 75.0);
+        assert_eq!(go.weekly.resets_at, 2000);
     }
 
     #[test]

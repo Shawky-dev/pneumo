@@ -9,7 +9,7 @@ A two-manager coding workflow. Opus plans **upstairs** in Claude Code; an ops ma
 - `opencode/agents/` — `ops`, `worker`, `worker-strong`.
 - `web/` — the Svelte 5 view, built with Vite and embedded in `pneumo view`.
 
-Status: steps 1–5 are built. The CLI covers planning handoff, the floor's frontier, inbox routing, pressure plans and status; `pneumo view` shows the same state live and accepts approvals, inbox answers and routing actions.
+Status: steps 1–5 are built. The CLI covers planning handoff, the floor's frontier, inbox routing, pressure plans and status; `pneumo view` shows the same state live, both providers' spend and plan windows, and accepts approvals, inbox answers and routing actions.
 
 Build the UI and binary with `just build`. Run the view from the feature worktree:
 

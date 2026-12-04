@@ -30,6 +30,28 @@ pub struct Dashboard {
     pub frontier: Vec<u32>,
     pub inbox: Vec<InboxView>,
     pub floor: FloorView,
+    pub usage: UsageView,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct UsageView {
+    pub claude: ProviderUsage,
+    pub opencode: ProviderUsage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct ProviderUsage {
+    pub cost: Option<f64>,
+    pub windows: Vec<UsageWindowView>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct UsageWindowView {
+    pub label: String,
+    pub used_percentage: f64,
+    pub resets_at: Option<i64>,
+    pub limited: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -178,6 +200,7 @@ pub fn dashboard(
         })
         .collect();
     let floor = floor_view(project, slug, resolved.as_ref());
+    let usage = usage_view(project, floor.cost);
     Ok(Dashboard {
         feature: slug.into(),
         phase: phase.into(),
@@ -198,7 +221,62 @@ pub fn dashboard(
         frontier: feature.frontier().iter().map(|t| t.number).collect(),
         inbox,
         floor,
+        usage,
     })
+}
+
+fn usage_view(project: &Project, opencode_cost: f64) -> UsageView {
+    let claude = match crate::usage::read(&project.root) {
+        Some(usage) => ProviderUsage {
+            cost: usage.cost,
+            windows: [
+                usage.five_hour.map(|window| ("5h", window)),
+                usage.seven_day.map(|window| ("weekly", window)),
+            ]
+            .into_iter()
+            .flatten()
+            .map(|(label, window)| UsageWindowView {
+                label: label.into(),
+                used_percentage: window.used_percentage,
+                resets_at: window.resets_at,
+                limited: false,
+            })
+            .collect(),
+            detail: None,
+        },
+        None => ProviderUsage {
+            cost: None,
+            windows: Vec::new(),
+            detail: Some("run a Pneumo planner session to record Claude usage".into()),
+        },
+    };
+    let opencode = match Client::connect().and_then(|client| client.usage_limits()) {
+        Ok(limits) => ProviderUsage {
+            cost: Some(opencode_cost),
+            windows: limits.go.map_or_else(Vec::new, |go| {
+                [
+                    ("5h", go.rolling),
+                    ("weekly", go.weekly),
+                    ("monthly", go.monthly),
+                ]
+                .into_iter()
+                .map(|(label, window)| UsageWindowView {
+                    label: label.into(),
+                    used_percentage: window.percent,
+                    resets_at: Some(window.resets_at / 1000),
+                    limited: window.limited,
+                })
+                .collect()
+            }),
+            detail: None,
+        },
+        Err(e) => ProviderUsage {
+            cost: Some(opencode_cost),
+            windows: Vec::new(),
+            detail: Some(e.to_string()),
+        },
+    };
+    UsageView { claude, opencode }
 }
 
 fn phase(feature: &Feature) -> &'static str {
@@ -382,6 +460,9 @@ mod tests {
         let config = Config::default().with_large_int("number");
         let declarations = [
             Dashboard::decl(&config),
+            UsageView::decl(&config),
+            ProviderUsage::decl(&config),
+            UsageWindowView::decl(&config),
             TicketView::decl(&config),
             InboxView::decl(&config),
             FloorView::decl(&config),

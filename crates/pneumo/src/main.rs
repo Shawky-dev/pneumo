@@ -1,6 +1,8 @@
-use std::io::Read;
+use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -96,6 +98,12 @@ enum Command {
         #[command(subcommand)]
         event: HookEvent,
     },
+    /// Record Claude Code's status-line usage and pass it through.
+    Statusline {
+        /// Command to run after recording, preserving the user's status line.
+        #[arg(long)]
+        wrap_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -131,6 +139,7 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
     let cwd = std::env::current_dir().map_err(|e| commands::Error::Io(e.to_string()))?;
     let project = Project::discover(&cwd);
     match cli.command {
+        Command::Statusline { wrap_file } => return statusline(wrap_file.as_deref()),
         Command::Install { plugin_from } => {
             print_report(&setup::install(&setup::config_home())?);
             setup::install_plugin(&plugin_from)?;
@@ -225,7 +234,9 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
                 print_status(&project.feature(&slug)?);
             }
         },
-        Command::Hook { .. } => unreachable!("handled before run"),
+        Command::Hook { .. } | Command::Statusline { .. } => {
+            unreachable!("handled before run")
+        }
         Command::Install { .. }
         | Command::Init
         | Command::Feature { .. }
@@ -257,11 +268,73 @@ fn up(project: &Project, feature: Option<&str>) -> Result<(), commands::Error> {
             ));
         }
     };
-    let err = std::process::Command::new("claude")
-        .args(["--agent", "pneumo:planner"])
-        .current_dir(&dir)
-        .exec();
+    let mut command = std::process::Command::new("claude");
+    command.args(["--agent", "pneumo:planner"]);
+    if let Some(settings) = statusline_settings(&dir) {
+        command.args(["--settings", &settings]);
+    }
+    let err = command.current_dir(&dir).exec();
     Err(commands::Error::Io(format!("claude: {err}")))
+}
+
+/// A session-only status-line override that records Claude's cost and plan
+/// windows, then runs the user's existing status-line command unchanged.
+fn statusline_settings(worktree: &Path) -> Option<String> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))?;
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(config.join("settings.json")).ok()?).ok()?;
+    let original = settings
+        .pointer("/statusLine/command")
+        .and_then(serde_json::Value::as_str)
+        .filter(|command| !command.contains("pneumo statusline"))?;
+    let local = worktree.join(".pneumo").join("local");
+    fs::create_dir_all(&local).ok()?;
+    let wrap = local.join("statusline-wrap");
+    fs::write(&wrap, original).ok()?;
+    let quoted = wrap.display().to_string().replace('\'', "'\\''");
+    Some(
+        serde_json::json!({
+            "statusLine": {
+                "type": "command",
+                "command": format!("pneumo statusline --wrap-file '{quoted}'")
+            }
+        })
+        .to_string(),
+    )
+}
+
+fn statusline(wrap_file: Option<&Path>) -> Result<(), commands::Error> {
+    let cwd = std::env::current_dir().map_err(|e| commands::Error::Io(e.to_string()))?;
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|e| commands::Error::Io(e.to_string()))?;
+    if let Err(e) = pneumo_core::usage::record_statusline(&input, &cwd) {
+        eprintln!("pneumo statusline: {e}");
+    }
+    if let Some(path) = wrap_file
+        && let Ok(command) = fs::read_to_string(path)
+    {
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| commands::Error::Io(format!("status line: {e}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(input.as_bytes())
+                .map_err(|e| commands::Error::Io(e.to_string()))?;
+        }
+        child
+            .wait()
+            .map_err(|e| commands::Error::Io(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The view runs in the feature worktree, so commands and paths match the
