@@ -40,7 +40,8 @@ Verified 2026-12-03 (Claude Code 2.1.312, opencode 2.4.2):
 - A project opencode agent with the same name as a global one is **merged**: scalar fields replace, permission rules append. A project agent file with no body replaces the prompt with an empty one; a permissions-only entry under `agents` in `.opencode/opencode.json` keeps it. Within one project, `opencode.json` rules come before the agent file's.
 - The shared server reads a project's config when it first sees the directory (its agents answer 404 for a moment meanwhile) and picks up config edits within a second. It keeps every directory it has loaded; one that's been deleted makes `location.reload` fail for every project until it's evicted.
 - A feature worktree nested below its main checkout resolves both project config files, so the generated verify allow appears twice. Pneumo ignores consecutive duplicate rules when checking resolved permissions; repetition is a no-op under last-match-wins (verified in step 4, 2026-12-04).
-- Go meters every paid model against one shared dollar allowance, so token price matters. The catalog lists token prices, but the sandbox's session and message cost fields were zero despite nonzero token usage; a reliable real-spend source remains open (§16).
+- Go meters every paid model against one shared dollar allowance, so token price matters. opencode 2.4.2 reports zero cost fields for Go sessions, so Pneumo prices each session's token usage (input, output, reasoning, cache read/write) at the model catalog's rates.
+- The catalog lists token prices, not hosting regions. Dispatch can still hit an org region block before the worker starts (step 4).
 - opencode resolves `edit`/`write` resources project-relative in a feature worktree: workers wrote source paths and ops wrote tracker paths successfully (step 4).
 - The `subagent` tool accepts `model`, and the sandbox's worker sessions ran exactly the model ops passed (step 4).
 - The sandbox's opencode skill catalog has no `tdd` skill, so floor workers used the acceptance-criteria-plus-`verify` fallback (step 4).
@@ -174,7 +175,7 @@ All floor models are `opencode-go/<id>`.
 - Pressure comes from `--pressure`, else the spec's `pressure:`, else `.pneumo/config.toml`, else the plans' default. Changes apply to sessions started afterwards.
 - The core sets the ops model at session creation. HANDOFF, "more tickets ready" and RESUME name the worker models and the budget, and ops passes the model as the `subagent` tool's `model` parameter. `pneumo status` flags any session that ran on a model the plan doesn't name for its role (opencode #51071).
 - **Refused by policy:** free, `-contributor` and non-`opencode-go/` models; `steps:` on any Go-backed agent. Names are checked when the plan resolves; before any new ops session, opencode's model catalog confirms each model exists, has a price and offers the variant named, and the floor agents are checked for `steps`. Pay-as-you-go is off. `hy4-flash`, `glm-5.4` and `minimax-m4` are in no plan until independent evidence exists. Kimi K3.1 Pro would take `ops` and `worker-strong` in `max` if Go enables it.
-- **Cost is measured, not reported.** The core reads real Go costs from opencode's session messages: cost per ticket and per feature. Claude-side cost is approximate. Cost per *resolved* ticket is the evidence for tuning plans.
+- **Cost is measured, not reported.** The core prices each session's token usage from opencode's messages at catalog rates: cost per ticket and per feature. Real invoice reconciliation remains open. Claude-side cost is approximate. Cost per *resolved* ticket is the evidence for tuning plans.
 - Agent files keep defaults only, as a fallback when Pneumo isn't in the loop.
 
 ## 13. The tool
@@ -221,7 +222,8 @@ Still open:
 
 - `scout` and `implementer` actually run on their configured models; the first sandbox routed every ticket to the floor.
 - `worker-strong` in a real budget-exhaustion retry; the first sandbox needed no retry.
-- A reliable source for real Go spend. Session and message costs were zero despite token usage, and the model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
+- Real Go spend reconciliation. opencode returns zero cost fields, so Pneumo computes spend from tokens and catalog prices; it has not been checked against the provider invoice.
+- Region preflight. The model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
 - Durable log payload retention. The installed opencode service returned only the `log.synced` watermark; status snapshots carry progress until retention is enabled.
 - Dev HMR through `pneumo view --dev`; the HTTP proxy works, and Vite's websocket remains a direct connection to port 5173.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.
