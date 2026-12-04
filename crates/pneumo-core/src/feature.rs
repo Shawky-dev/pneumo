@@ -71,6 +71,15 @@ pub struct Feature {
     pub inbox: Vec<InboxItem>,
 }
 
+/// A document's first `# ` heading: a ticket's `NN: Title`.
+pub fn heading(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok().and_then(|text| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("# ").map(str::trim))
+            .map(str::to_string)
+    })
+}
+
 /// Why a ticket can't be claimed right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimRefusal {

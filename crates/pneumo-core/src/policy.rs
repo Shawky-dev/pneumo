@@ -166,15 +166,15 @@ const PLANNER_PNEUMO: &[&str] = &[
     "pneumo status *",
 ];
 
+/// Ops reads history and moves tickets; `pneumo land` makes its only commits.
 const OPS_SHELL: &[&str] = &[
     "git status *",
     "git diff *",
     "git log *",
     "git show *",
-    "git add *",
-    "git commit *",
+    "pneumo status *",
     "pneumo claim *",
-    "pneumo resolve *",
+    "pneumo land *",
     "pneumo ask *",
 ];
 

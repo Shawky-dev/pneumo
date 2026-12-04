@@ -1,8 +1,6 @@
 //! The view's read model and event stream. Front ends render these values and
 //! never read tracker files themselves.
 
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvError};
@@ -13,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::commands::{self, Error, Floor, Project};
-use crate::feature::Feature;
+use crate::feature::{self, Feature};
 use crate::model::Pressure;
 use crate::opencode::{Client, SessionInfo};
 use crate::plans::Resolved;
@@ -174,7 +172,7 @@ pub fn dashboard(
         .map(|t| TicketView {
             number: t.number,
             slug: t.slug.clone(),
-            title: heading(&t.path),
+            title: feature::heading(&t.path).unwrap_or_default(),
             status: t.status.as_str().into(),
             route: t.meta.route.as_str().into(),
             tier: t.meta.tier.as_str().into(),
@@ -196,7 +194,7 @@ pub fn dashboard(
             kind: item.meta.kind.as_str().into(),
             suggested_tier: item.meta.suggested_tier,
             status: item.meta.status.as_str().into(),
-            question: heading(&item.path),
+            question: feature::heading(&item.path).unwrap_or_default(),
         })
         .collect();
     let floor = floor_view(project, slug, resolved.as_ref());
@@ -345,17 +343,6 @@ fn session_view(session: &SessionInfo, floor: &Floor) -> SessionView {
     }
 }
 
-fn heading(path: &Path) -> String {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("# ").map(str::trim))
-                .map(str::to_string)
-        })
-        .unwrap_or_default()
-}
-
 /// Polls the tracker and the ops session's durable log, merging both into one
 /// event stream. Replayed log events advance an exclusive sequence cursor.
 pub fn subscribe(project: &Project, slug: &str, pressure: Option<Pressure>) -> Subscription {
@@ -454,6 +441,8 @@ pub fn subscribe(project: &Project, slug: &str, pressure: Option<Pressure>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
     use ts_rs::Config;
 
     fn bindings() -> String {

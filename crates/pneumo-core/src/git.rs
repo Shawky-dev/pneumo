@@ -11,6 +11,11 @@ pub struct Error {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, Error> {
+    git_raw(root, args).map(|out| out.trim().to_string())
+}
+
+/// `git`'s stdout as is: porcelain formats start with significant spaces.
+fn git_raw(root: &Path, args: &[&str]) -> Result<String, Error> {
     let error = |message: String| Error {
         args: args.join(" "),
         message,
@@ -26,7 +31,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String, Error> {
             String::from_utf8_lossy(&output.stderr).trim().to_string(),
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The nearest ancestor of `dir` holding `.git` (a directory, or a file in a
@@ -60,6 +65,34 @@ pub fn changed_files(root: &Path, commit: &str) -> Result<Vec<String>, Error> {
         ],
     )?;
     Ok(out.lines().map(str::to_string).collect())
+}
+
+/// Files with uncommitted changes, tracked or not, relative to the
+/// repository root. A rename lists its new path.
+pub fn dirty_files(root: &Path) -> Result<Vec<String>, Error> {
+    let out = git_raw(root, &["status", "--porcelain=v1", "-z", "-uall"])?;
+    let mut files = Vec::new();
+    let mut entries = out.split('\0').filter(|e| !e.is_empty());
+    while let Some(entry) = entries.next() {
+        let (code, path) = entry.split_at(3.min(entry.len()));
+        files.push(path.to_string());
+        if code.starts_with('R') || code.starts_with('C') {
+            entries.next();
+        }
+    }
+    Ok(files)
+}
+
+/// Commits exactly `paths` (added, changed or deleted), leaving every other
+/// change alone, and returns the new commit's SHA.
+pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<String, Error> {
+    let mut add = vec!["add", "-A", "--"];
+    add.extend(paths.iter().map(String::as_str));
+    git(root, &add)?;
+    let mut commit = vec!["commit", "-q", "-m", message, "--only", "--"];
+    commit.extend(paths.iter().map(String::as_str));
+    git(root, &commit)?;
+    git(root, &["rev-parse", "HEAD"])
 }
 
 /// Whether git ignores `path` (project-relative; it needn't exist).

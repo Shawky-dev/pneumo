@@ -14,7 +14,7 @@ Shared reference for every Pneumo agent. Your own steps are in your agent prompt
 | **planner** | Claude Code, Opus | `spec.md`, `issues/`, `GLOSSARY.md`, `docs/adr/` |
 | **scout** | Claude Code, Haiku | answers only |
 | **implementer** | Claude Code, Sonnet | source inside its ticket's `touches`; that ticket's report |
-| **ops** | opencode | `reports/` for floor tickets; `inbox/`; the plan commit, one implementation commit and one tracker commit per ticket |
+| **ops** | opencode | `reports/` for floor tickets; `inbox/`; commits only through `pneumo land` |
 | **worker**, **worker-strong** | opencode | source inside its ticket's `touches` |
 | **the human** | — | approves tickets, answers the inbox, merges |
 
@@ -57,10 +57,11 @@ A **tracer bullet**: one narrow, complete, verifiable slice. His local ticket te
 
 | Command | Effect | Run by |
 |---|---|---|
-| `pneumo approve [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
+| `pneumo approve [NN…]` | `needs-triage` → `ready-for-agent`, commits the plan as `<feature>: plan`, sends HANDOFF | the human (the planner too, in yolo) |
 | `pneumo claim <NN>` | → `claimed`, if the ticket is on the frontier | ops, implementer |
 | `pneumo ask <NN> <inbox-id>` | → `needs-info` | ops |
-| `pneumo resolve <NN> --commit <sha>` | → `resolved`, once the commit changes files in `touches` and nothing outside them except the feature's `.scratch/` | ops, implementer |
+| `pneumo land <NN>` | runs `verify`; when green, commits the changes inside `touches` as `<NN>: <title>`, → `resolved`, fills in the report's `commit:`, commits the tracker as `<NN>: report`. Red commits nothing | ops, implementer |
+| `pneumo resolve <NN> --commit <sha>` | → `resolved`, once the commit changes files in `touches` and nothing outside them except the feature's `.scratch/` | by hand, for work committed outside `land` |
 | `pneumo retriage <NN>` | → `needs-triage`, after an amendment | planner |
 
 ## Frontier
@@ -93,7 +94,7 @@ One per ticket, from `templates/report.md`, shaped so review is cheap:
 - **Tier 0 log** — one line per fix.
 - **Open questions and gaps.**
 
-The report names the implementation commit's SHA. After `pneumo resolve`, the claimer commits the report and tracker changes as `<NN>: report`.
+Write the report before `pneumo land`; land fills in its `commit:` with the implementation SHA.
 
 ## Silence
 

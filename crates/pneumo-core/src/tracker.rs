@@ -92,6 +92,26 @@ pub fn set_inbox_status(path: &Path, status: InboxStatus) -> Result<(), Error> {
     })
 }
 
+/// Rewrites the `commit:` field of a report's frontmatter.
+pub fn set_report_commit(path: &Path, commit: &str) -> Result<(), Error> {
+    rewrite(path, "frontmatter commit:", |text| {
+        let (frontmatter, body) = doc::split(text);
+        let frontmatter = frontmatter?;
+        let mut found = false;
+        let rewritten: String = frontmatter
+            .split_inclusive('\n')
+            .map(|line| {
+                if found || !line.starts_with("commit:") {
+                    return line.to_string();
+                }
+                found = true;
+                format!("commit: {commit}\n")
+            })
+            .collect();
+        found.then(|| format!("---\n{rewritten}---\n{body}"))
+    })
+}
+
 fn rewrite(
     path: &Path,
     what: &'static str,

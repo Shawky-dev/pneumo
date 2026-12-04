@@ -13,6 +13,5 @@ You get a pointer to one ticket and start with no context.
 2. Read the feature's `spec.md` (Invariants and Free choices especially), the ticket, `GLOSSARY.md`, and the project's conventions file.
 3. Call the Skill tool with `tdd` and build the ticket inside its `touches`. Free choices are yours to make. When the ticket needs a broken invariant or a change outside `touches`, stop and return the question in your final reply; do not write an inbox item.
 4. Run the ticket's `verify` until green.
-5. Commit only the ticket's implementation files, message `<NN>: <title>`.
-6. Write the report from the template, naming that SHA, then run `pneumo resolve <NN> --commit <sha>`. Done when every invariant has an attestation line.
-7. Commit the feature's tracker changes, message `<NN>: report`.
+5. Write the report from the template. Every invariant gets an attestation line.
+6. Run `pneumo land <NN>`. It re-runs `verify`, commits only the ticket's `touches`, resolves it, fills in the report's `commit:` and commits the tracker. Done when it prints `landed`.

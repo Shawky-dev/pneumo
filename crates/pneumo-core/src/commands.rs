@@ -170,7 +170,29 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
     for t in &chosen {
         tracker::set_ticket_status(&t.path, Status::ReadyForAgent)?;
     }
+    commit_plan(project, slug)?;
     Ok(chosen.iter().map(|t| t.number).collect())
+}
+
+/// Commits the approved plan: the feature's tracker and the domain docs.
+/// Approval is the moment the plan becomes the floor's contract, so the floor
+/// never has to commit anything but tickets.
+fn commit_plan(project: &Project, slug: &str) -> Result<(), Error> {
+    let tracker = format!(".scratch/{slug}/");
+    let plan: Vec<String> = git::dirty_files(&project.root)?
+        .into_iter()
+        .filter(|f| {
+            f.starts_with(&tracker)
+                || f == "GLOSSARY.md"
+                || f.ends_with("/GLOSSARY.md")
+                || f.starts_with("docs/adr/")
+                || f.contains("/docs/adr/")
+        })
+        .collect();
+    if !plan.is_empty() {
+        git::commit_paths(&project.root, &plan, &format!("{slug}: plan"))?;
+    }
+    Ok(())
 }
 
 /// Rules that govern floor agents, ignoring consecutive duplicates. A feature
@@ -369,9 +391,9 @@ pub fn resume(
     }
     let text = format!(
         "RESUME: feature `{slug}`. A previous ops session stopped part-way. Read .scratch/{slug}/: \
-         claimed tickets are yours to finish (their commits and reports show how far they got). \
-         Commit any uncommitted approved tracker and domain docs, then work the frontier as your \
-         steps describe.\n{}",
+         claimed tickets are yours to finish. A worker may have left finished work uncommitted \
+         inside a ticket's touches: write that ticket's report and `pneumo land` it, and \
+         redispatch the ticket if land is red. Then work the frontier as your steps describe.\n{}",
         brief(&resolved)
     );
     start_ops(project, slug, &resolved, client, &text)
@@ -511,6 +533,10 @@ pub fn claim(project: &Project, slug: &str, number: u32) -> Result<(), Error> {
 /// reports, which workers can't write anyway.
 pub fn resolve(project: &Project, slug: &str, number: u32, commit: &str) -> Result<(), Error> {
     let _lock = tracker::Lock::acquire(&project.root)?;
+    resolve_locked(project, slug, number, commit)
+}
+
+fn resolve_locked(project: &Project, slug: &str, number: u32, commit: &str) -> Result<(), Error> {
     let feature = project.feature(slug)?;
     let t = ticket(&feature, number)?;
     if t.status != Status::Claimed {
@@ -542,6 +568,105 @@ pub fn resolve(project: &Project, slug: &str, number: u32, commit: &str) -> Resu
     }
     tracker::set_ticket_status(&t.path, Status::Resolved)?;
     Ok(())
+}
+
+/// What `land` committed.
+#[derive(Debug)]
+pub struct Landed {
+    /// The implementation commit.
+    pub commit: String,
+    /// Changed files outside this ticket's touches, left uncommitted: other
+    /// tickets' work in progress, or strays.
+    pub left: Vec<String>,
+}
+
+/// Lands a claimed ticket in one step: runs its `verify`, commits only the
+/// changes inside its `touches` as `<NN>: <title>`, resolves it, writes that
+/// SHA into its report, and commits the feature's tracker as `<NN>: report`.
+/// A red `verify` changes nothing. The report must already be written.
+pub fn land(project: &Project, slug: &str, number: u32) -> Result<Landed, Error> {
+    let feature = project.feature(slug)?;
+    let t = ticket(&feature, number)?;
+    if t.status != Status::Claimed {
+        return refused(format!(
+            "ticket {number:02} is {}; only a claimed ticket lands",
+            t.status
+        ));
+    }
+    let name = t.path.file_name().expect("ticket files have names");
+    let report = feature.dir.join("reports").join(name);
+    if !report.exists() {
+        return refused(format!(
+            "write .scratch/{slug}/reports/{} from the template first; land fills in its commit",
+            name.to_string_lossy()
+        ));
+    }
+    if t.meta.route == Route::Floor {
+        let verify = ProjectConfig::load(&project.root)
+            .map_err(|e| Error::Io(e.to_string()))?
+            .verify_commands;
+        check_verification(
+            Role::Ops,
+            &format!("ticket {number:02} verify"),
+            &t.meta.verify,
+            &verify,
+        )?;
+    }
+    run_verify(project, number, &t.meta.verify)?;
+
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let tracker_dir = format!(".scratch/{slug}/");
+    let (inside, outside): (Vec<String>, Vec<String>) = git::dirty_files(&project.root)?
+        .into_iter()
+        .filter(|f| !f.starts_with(&tracker_dir))
+        .partition(|f| t.meta.touches.iter().any(|p| glob::matches(p, f)));
+    if inside.is_empty() {
+        return refused(format!(
+            "nothing inside ticket {number:02}'s touches has changed; there is nothing to land"
+        ));
+    }
+    let title = feature::heading(&t.path).unwrap_or_else(|| format!("{number:02}: {}", t.slug));
+    let commit = git::commit_paths(&project.root, &inside, &title)?;
+    resolve_locked(project, slug, number, &commit)?;
+    tracker::set_report_commit(&report, &commit)?;
+    let tracker_changes: Vec<String> = git::dirty_files(&project.root)?
+        .into_iter()
+        .filter(|f| f.starts_with(&tracker_dir))
+        .collect();
+    git::commit_paths(
+        &project.root,
+        &tracker_changes,
+        &format!("{number:02}: report"),
+    )?;
+    Ok(Landed {
+        commit,
+        left: outside,
+    })
+}
+
+/// Runs a ticket's `verify` in the project root; a red run is refused with
+/// the tail of its output.
+fn run_verify(project: &Project, number: u32, verify: &str) -> Result<(), Error> {
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(verify)
+        .current_dir(&project.root)
+        .output()
+        .map_err(|e| Error::Io(format!("ticket {number:02} verify `{verify}`: {e}")))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = lines[lines.len().saturating_sub(30)..].join("\n");
+    refused(format!(
+        "ticket {number:02} verify `{verify}` is red ({}); nothing was committed.\n{tail}",
+        output.status
+    ))
 }
 
 /// Marks a claimed ticket `needs-info` once ops has written its inbox item.
@@ -715,7 +840,7 @@ mod tests {
             fs::create_dir_all(dir.path().join(".pneumo")).unwrap();
             fs::write(
                 dir.path().join(".pneumo/config.toml"),
-                "verify_commands = [\"true *\"]\n",
+                "verify_commands = [\"true *\", \"false *\"]\n",
             )
             .unwrap();
             git(&["add", ".gitignore", ".pneumo/config.toml"]);
@@ -778,6 +903,117 @@ mod tests {
             run(&["commit", "-q", "-m", file]);
             run(&["rev-parse", "HEAD"])
         }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(self.dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        fn write(&self, file: &str, text: &str) {
+            let path = self.dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+
+        fn report(&self, name: &str) {
+            self.write(
+                &format!(".scratch/auth/reports/{name}.md"),
+                &format!("---\nprotocol: 1\nticket: {name}\nround: 1\nby: ops\ncommit: <sha>\n---\n\n# Report\n"),
+            );
+        }
+
+        /// A claimed ticket 01 whose plan is committed.
+        fn claimed(&self, verify: &str) {
+            self.ticket("01-login", "needs-triage", "src/auth/*");
+            let path = self.dir.path().join(".scratch/auth/issues/01-login.md");
+            let text = fs::read_to_string(&path)
+                .unwrap()
+                .replace("verify: \"true\"", &format!("verify: \"{verify}\""));
+            fs::write(path, text).unwrap();
+            approve(&self.project, "auth", &[]).unwrap();
+            claim(&self.project, "auth", 1).unwrap();
+        }
+    }
+
+    #[test]
+    fn approve_commits_the_plan() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        r.write("GLOSSARY.md", "# Glossary\n");
+        r.write("src/stray.rs", "x");
+        approve(&r.project, "auth", &[]).unwrap();
+        assert_eq!(r.git(&["log", "-1", "--format=%s"]), "auth: plan");
+        assert_eq!(
+            r.git(&["status", "--porcelain", "--", ".scratch", "GLOSSARY.md"]),
+            ""
+        );
+        assert_eq!(
+            r.git(&["status", "--porcelain", "-uall", "--", "src"]),
+            "?? src/stray.rs"
+        );
+    }
+
+    #[test]
+    fn land_commits_the_ticket_resolves_it_and_commits_the_tracker() {
+        let r = Repo::new();
+        r.claimed("true");
+        r.write("src/auth/login.rs", "login");
+        r.write("src/other/wip.rs", "another worker's file");
+        r.report("01-login");
+
+        let landed = land(&r.project, "auth", 1).unwrap();
+
+        assert_eq!(r.status(1), Status::Resolved);
+        assert_eq!(r.git(&["log", "-1", "--format=%s", "HEAD~1"]), "01-login");
+        assert_eq!(
+            r.git(&["show", "--name-only", "--format=", "HEAD~1"]),
+            "src/auth/login.rs"
+        );
+        assert_eq!(r.git(&["rev-parse", "HEAD~1"]), landed.commit);
+        assert_eq!(r.git(&["log", "-1", "--format=%s"]), "01: report");
+        assert_eq!(r.git(&["status", "--porcelain", "--", ".scratch"]), "");
+        let report =
+            fs::read_to_string(r.dir.path().join(".scratch/auth/reports/01-login.md")).unwrap();
+        assert!(
+            report.contains(&format!("commit: {}", landed.commit)),
+            "{report}"
+        );
+        assert_eq!(landed.left, ["src/other/wip.rs"]);
+    }
+
+    #[test]
+    fn land_refuses_a_red_verify_and_changes_nothing() {
+        let r = Repo::new();
+        r.claimed("false");
+        r.write("src/auth/login.rs", "login");
+        r.report("01-login");
+        let head = r.git(&["rev-parse", "HEAD"]);
+
+        let err = land(&r.project, "auth", 1).unwrap_err().to_string();
+
+        assert!(err.contains("verify"), "{err}");
+        assert_eq!(r.status(1), Status::Claimed);
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+    }
+
+    #[test]
+    fn land_needs_a_report_and_work_inside_touches() {
+        let r = Repo::new();
+        r.claimed("true");
+        r.write("src/auth/login.rs", "login");
+        let err = land(&r.project, "auth", 1).unwrap_err().to_string();
+        assert!(err.contains("reports/01-login.md"), "{err}");
+
+        r.report("01-login");
+        r.git(&["stash", "-u", "--", "src"]);
+        let err = land(&r.project, "auth", 1).unwrap_err().to_string();
+        assert!(err.contains("nothing inside"), "{err}");
+        assert_eq!(r.status(1), Status::Claimed);
     }
 
     #[test]

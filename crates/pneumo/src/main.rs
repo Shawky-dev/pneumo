@@ -66,6 +66,9 @@ enum Command {
         #[arg(long)]
         commit: String,
     },
+    /// Land a claimed ticket: run its verify, commit its touches, resolve it
+    /// and commit its report.
+    Land { ticket: u32 },
     /// Mark a claimed ticket needs-info after writing its inbox item.
     Ask {
         ticket: u32,
@@ -205,6 +208,13 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         Command::Resolve { ticket, commit } => {
             commands::resolve(&project, &slug, ticket, &commit)?;
             println!("resolved {ticket:02}");
+        }
+        Command::Land { ticket } => {
+            let landed = commands::land(&project, &slug, ticket)?;
+            println!("landed {ticket:02} as {}", landed.commit);
+            if !landed.left.is_empty() {
+                println!("left uncommitted: {}", landed.left.join(", "));
+            }
         }
         Command::Ask { ticket, inbox } => {
             commands::ask(&project, &slug, ticket, &inbox)?;
