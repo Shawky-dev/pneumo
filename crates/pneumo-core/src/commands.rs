@@ -179,12 +179,18 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
 /// last match wins.
 fn governed_permissions(permissions: &[PermissionRule]) -> Vec<&PermissionRule> {
     let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
-    let mut rules: Vec<&PermissionRule> = permissions
+    let mut seen = std::collections::HashSet::new();
+    permissions
         .iter()
         .filter(|rule| governed.contains(&rule.action.as_str()))
-        .collect();
-    rules.dedup();
-    rules
+        .filter(|rule| {
+            seen.insert((
+                rule.action.as_str(),
+                rule.resource.as_str(),
+                rule.effect.as_str(),
+            ))
+        })
+        .collect()
 }
 
 /// Checks that opencode runs each floor agent here under exactly Pneumo's
@@ -852,7 +858,7 @@ mod tests {
             effect: "deny".into(),
             ..allow.clone()
         };
-        let permissions = vec![allow.clone(), allow.clone(), deny.clone()];
+        let permissions = vec![allow.clone(), deny.clone(), allow.clone()];
 
         assert_eq!(governed_permissions(&permissions), [&allow, &deny]);
     }
