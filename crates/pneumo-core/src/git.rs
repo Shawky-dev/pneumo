@@ -95,6 +95,23 @@ pub fn commit_paths(root: &Path, paths: &[String], message: &str) -> Result<Stri
     git(root, &["rev-parse", "HEAD"])
 }
 
+/// `git show --stat --patch` of `commit`, cut at `max` bytes.
+pub fn show(root: &Path, commit: &str, max: usize) -> Result<String, Error> {
+    let mut out = git_raw(
+        root,
+        &["show", "--stat", "--patch", "--format=%h %s%n", commit],
+    )?;
+    if out.len() > max {
+        let mut cut = max;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        out.push_str("\n… diff cut here\n");
+    }
+    Ok(out)
+}
+
 /// Whether git ignores `path` (project-relative; it needn't exist).
 pub fn is_ignored(root: &Path, path: &str) -> bool {
     git(root, &["check-ignore", "-q", "--no-index", path]).is_ok()

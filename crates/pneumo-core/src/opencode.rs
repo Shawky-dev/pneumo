@@ -42,6 +42,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/session/active"),
     ("GET", "/api/agent/{agentID}"),
     ("DELETE", "/api/debug/location"),
+    ("GET", "/api/session/{sessionID}/message"),
     ("GET", "/api/experimental/session/{sessionID}/log"),
     ("GET", "/api/experimental/usage/limits"),
     ("GET", "/api/model"),
@@ -298,6 +299,16 @@ impl Client {
 
     pub fn session(&self, session: &str) -> Result<SessionInfo, Error> {
         self.get(&format!("/api/session/{session}"), &[])
+    }
+
+    /// A session's `limit` most recent messages, newest first, as opencode
+    /// spells them: the view summarises their tool calls into activity.
+    pub fn messages(&self, session: &str, limit: usize) -> Result<Vec<serde_json::Value>, Error> {
+        let limit = limit.to_string();
+        self.get(
+            &format!("/api/session/{session}/message"),
+            &[("limit", limit.as_str())],
+        )
     }
 
     /// The sessions `parent` started: for ops, its workers.

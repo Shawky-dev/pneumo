@@ -116,6 +116,17 @@
     "types"
    ],
    "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/api/session/{sessionID}/message",
+   "query": [
+    "limit",
+    "order",
+    "cursor",
+    "type"
+   ],
+   "body": null
   }
  ],
  "Session.Info": {

@@ -2,50 +2,108 @@
   import { onMount } from "svelte";
 
   import type {
+    ActivityView,
     Dashboard,
     EventView,
-    LogView,
+    SessionView,
+    TicketDetail,
+    TicketView,
   } from "./api/types.ts";
 
   let dashboard = $state<Dashboard | null>(null);
-  let logs = $state<LogView[]>([]);
   let problem = $state("");
   let busy = $state("");
   let answers = $state<Record<string, string>>({});
+  let now = $state(Date.now());
+  let selected = $state<number | null>(null);
+  let detail = $state<TicketDetail | null>(null);
+  let tab = $state<"ticket" | "report" | "diff">("ticket");
+
+  type Lane = {
+    ticket: TicketView;
+    worker: SessionView | null;
+    label: string;
+    tone: "idle" | "work" | "done" | "ask" | "wait" | "gate";
+  };
 
   const needsTriage = $derived(
-    dashboard?.tickets.filter((ticket) => ticket.status === "needs-triage") ??
-      [],
+    dashboard?.tickets.filter((t) => t.status === "needs-triage") ?? [],
   );
   const openInbox = $derived(
     dashboard?.inbox.filter((item) => item.status === "open") ?? [],
   );
-  const providers = $derived(
-    dashboard
-      ? [
-          { name: "Claude", usage: dashboard.usage.claude },
-          { name: "opencode", usage: dashboard.usage.opencode },
-        ]
-      : [],
+  const lanes = $derived<Lane[]>(
+    dashboard ? dashboard.tickets.map((t) => lane(t, dashboard!.floor.workers)) : [],
   );
+  const counts = $derived({
+    done: lanes.filter((l) => l.tone === "done").length,
+    work: lanes.filter((l) => l.tone === "work").length,
+    total: lanes.length,
+  });
 
-  function liveWindows(windows: Dashboard["usage"]["claude"]["windows"]) {
-    const now = Date.now() / 1000;
-    return windows.filter((window) => !window.resets_at || window.resets_at > now);
+  function lane(ticket: TicketView, workers: SessionView[]): Lane {
+    const worker =
+      workers
+        .filter((w) => w.ticket === ticket.number)
+        .sort((a, b) => (b.doing_at ?? 0) - (a.doing_at ?? 0))[0] ?? null;
+    switch (ticket.status) {
+      case "needs-triage":
+        return { ticket, worker, label: "needs your approval", tone: "gate" };
+      case "ready-for-agent":
+        return ticket.waiting_on.length
+          ? { ticket, worker, label: `waits on ${ticket.waiting_on.map(nn).join(", ")}`, tone: "wait" }
+          : { ticket, worker, label: "ready for a worker", tone: "idle" };
+      case "claimed":
+        if (worker?.state === "busy") return { ticket, worker, label: "working", tone: "work" };
+        if (worker) return { ticket, worker, label: "built, landing", tone: "work" };
+        return { ticket, worker, label: ticket.route === "upstairs" ? "with the implementer" : "claimed", tone: "work" };
+      case "needs-info":
+        return { ticket, worker, label: "question in the inbox", tone: "ask" };
+      case "resolved":
+        return {
+          ticket,
+          worker,
+          label: ticket.commit ? `landed ${ticket.commit.slice(0, 7)}` : "resolved",
+          tone: "done",
+        };
+      default:
+        return { ticket, worker, label: ticket.status, tone: "idle" };
+    }
   }
 
-  function resetLabel(seconds: number | null) {
+  function nn(n: number) {
+    return String(n).padStart(2, "0");
+  }
+
+  function money(cost: number | null | undefined) {
+    if (cost === null || cost === undefined) return "—";
+    return `$${cost > 0 && cost < 0.01 ? cost.toFixed(3) : cost.toFixed(2)}`;
+  }
+
+  function ago(ms: number | null) {
+    if (!ms) return "";
+    const s = Math.max(0, Math.round((now - ms) / 1000));
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    return `${Math.floor(s / 3600)}h ago`;
+  }
+
+  function clock(ms: number) {
+    return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+
+  function shortModel(model: string | null) {
+    return (model ?? "unknown").replace(/^opencode-go\//, "").replace(/#default$/, "");
+  }
+
+  function windows(usage: Dashboard["usage"]["claude"]) {
+    const t = now / 1000;
+    return usage.windows.filter((w) => !w.resets_at || w.resets_at > t);
+  }
+
+  function resets(seconds: number | null) {
     if (!seconds) return "";
-    return new Date(seconds * 1000).toLocaleString([], {
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-
-  function money(cost: number | null) {
-    if (cost === null) return "cost unavailable";
-    return `$${cost > 0 && cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}`;
+    return `resets ${new Date(seconds * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`;
   }
 
   async function refresh() {
@@ -53,6 +111,31 @@
       const response = await fetch("/api/status");
       if (!response.ok) throw new Error(await response.text());
       dashboard = (await response.json()) as Dashboard;
+    } catch (error) {
+      problem = String(error);
+    }
+  }
+
+  async function open(number: number) {
+    if (selected === number) {
+      selected = null;
+      detail = null;
+      return;
+    }
+    selected = number;
+    detail = null;
+    await loadDetail(number);
+  }
+
+  async function loadDetail(number: number) {
+    try {
+      const response = await fetch(`/api/ticket/${number}`);
+      if (!response.ok) throw new Error(await response.text());
+      const loaded = (await response.json()) as TicketDetail;
+      if (selected === number) {
+        detail = loaded;
+        if (tab !== "ticket" && !(tab === "report" ? loaded.report : loaded.diff)) tab = "ticket";
+      }
     } catch (error) {
       problem = String(error);
     }
@@ -79,13 +162,24 @@
   function onEvent(message: MessageEvent) {
     const event = JSON.parse(message.data) as EventView;
     if (event.kind === "snapshot" && event.dashboard) {
+      const before = dashboard?.tickets.find((t) => t.number === selected);
       dashboard = event.dashboard;
       problem = "";
-    } else if (event.kind === "log" && event.log) {
-      logs = [event.log, ...logs].slice(0, 80);
+      const after = dashboard.tickets.find((t) => t.number === selected);
+      if (selected !== null && (before?.status !== after?.status || before?.commit !== after?.commit)) {
+        void loadDetail(selected);
+      }
     } else if (event.kind === "problem" && event.message) {
       problem = event.message;
     }
+  }
+
+  function diffClass(line: string) {
+    if (line.startsWith("+++") || line.startsWith("---")) return "meta";
+    if (line.startsWith("+")) return "add";
+    if (line.startsWith("-")) return "del";
+    if (line.startsWith("@@") || line.startsWith("diff ")) return "meta";
+    return "";
   }
 
   onMount(() => {
@@ -95,664 +189,671 @@
     source.onerror = () => {
       problem = "live updates disconnected; reconnecting";
     };
-    return () => source.close();
+    const tick = setInterval(() => (now = Date.now()), 1000);
+    return () => {
+      source.close();
+      clearInterval(tick);
+    };
   });
 </script>
 
 <svelte:head>
-  <title>Pneumo — {dashboard?.feature ?? "view"}</title>
+  <title>{dashboard ? `${counts.done}/${counts.total} · ${dashboard.feature}` : "Pneumo"}</title>
 </svelte:head>
 
-<main>
-  <header class="masthead">
-    <div>
-      <p class="eyebrow">PNEUMO · THE TUBES</p>
-      <h1>{dashboard?.feature ?? "Waiting for the floor"}</h1>
+{#if dashboard}
+  <header class="bar">
+    <div class="ident">
+      <span class="brand">pneumo</span>
+      <h1>{dashboard.feature}</h1>
+      <span class="chip phase-{dashboard.phase}">{dashboard.phase}</span>
+      <span class="muted">{dashboard.pressure} pressure{dashboard.mode === "yolo" ? " · yolo" : ""}</span>
+      {#if dashboard.verdict !== "pending"}
+        <span class="chip verdict-{dashboard.verdict}">verdict {dashboard.verdict}</span>
+      {/if}
     </div>
-    {#if dashboard}
-      <div class="vitals">
-        <span class="pill phase-{dashboard.phase}">{dashboard.phase}</span>
-        <span>{dashboard.pressure} pressure</span>
-        <span>mode {dashboard.mode}</span>
-        <span class="verdict verdict-{dashboard.verdict}">
-          {dashboard.verdict}
+    <div class="spend">
+      <span title="Measured from opencode's token counts at catalog prices">
+        floor <strong>{money(dashboard.floor.cost)}</strong>
+      </span>
+      {#if dashboard.usage.claude.cost !== null}
+        <span title="This planner session's estimate, from Claude Code's status line">
+          Claude <strong>{money(dashboard.usage.claude.cost)}</strong>
         </span>
-      </div>
-    {/if}
+      {/if}
+      {#each [{ name: "Claude", usage: dashboard.usage.claude }, { name: "Go", usage: dashboard.usage.opencode }] as provider (provider.name)}
+        {#each windows(provider.usage) as w (w.label)}
+          <span class="window" class:hot={w.used_percentage >= 80 || w.limited} title={resets(w.resets_at)}>
+            {provider.name} {w.label}
+            <span class="meter"><span style="width: {Math.min(100, w.used_percentage)}%"></span></span>
+            {Math.round(w.used_percentage)}%
+          </span>
+        {/each}
+      {/each}
+    </div>
   </header>
 
   {#if problem}
     <p class="problem">{problem}</p>
   {/if}
 
-  {#if dashboard}
-    <section class="summary">
-      <div>
-        <strong>{dashboard.tickets.length}</strong>
-        <span>tickets</span>
-      </div>
-      <div>
-        <strong>{dashboard.frontier.length}</strong>
-        <span>on the frontier</span>
-      </div>
-      <div>
-        <strong>{openInbox.length}</strong>
-        <span>open inbox</span>
-      </div>
-      <div>
-        <strong>{money(dashboard.floor.cost)}</strong>
-        <span>floor cost</span>
-      </div>
-      <div class="floor-state">
-        <strong>{dashboard.floor.status}</strong>
-        <span>
-          {dashboard.floor.workers.length} worker sessions
-          {#if dashboard.floor.detail}
-            · {dashboard.floor.detail}
-          {/if}
-        </span>
-      </div>
-    </section>
-
-    <section class="usage">
-      {#each providers as provider (provider.name)}
-        <article class="provider">
-          <header>
-            <h2>{provider.name}</h2>
-            <strong>{money(provider.usage.cost)}</strong>
-          </header>
-          {#each liveWindows(provider.usage.windows) as window (window.label)}
-            <div class="meter" class:limited={window.limited}>
-              <span>{window.label}</span>
-              <div class="track">
-                <div
-                  class="fill"
-                  class:hot={window.used_percentage >= 80}
-                  style={`width: ${Math.min(100, window.used_percentage)}%`}
-                ></div>
-              </div>
-              <strong>{Math.round(window.used_percentage)}%</strong>
-              <small>{resetLabel(window.resets_at)}</small>
-            </div>
-          {:else}
-            <p class="empty">{provider.usage.detail || "No limit window reported."}</p>
-          {/each}
-        </article>
+  {#if needsTriage.length || openInbox.length}
+    <section class="attention" aria-label="Needs you">
+      {#if needsTriage.length}
+        <div class="ask-row">
+          <p>
+            <strong>{needsTriage.length} ticket{needsTriage.length === 1 ? "" : "s"} need your approval:</strong>
+            {needsTriage.map((t) => nn(t.number)).join(", ")}. Approving commits the plan and hands it to ops.
+          </p>
+          <button class="primary" disabled={busy !== ""} onclick={() => act("/api/approve", { tickets: [] })}>
+            Approve {needsTriage.length === 1 ? "it" : "all"}
+          </button>
+        </div>
+      {/if}
+      {#each openInbox as item (item.id)}
+        <form
+          class="ask-row inbox"
+          onsubmit={(event) => {
+            event.preventDefault();
+            void act("/api/answer", { inbox: item.id, text: answers[item.id] ?? "" });
+          }}
+        >
+          <p>
+            <strong>Question on {item.ticket}</strong>
+            <span class="muted">tier {item.suggested_tier} suggested · inbox {item.id}</span><br />
+            {item.question}
+          </p>
+          <div class="answer">
+            <input bind:value={answers[item.id]} placeholder="Answer for ops" aria-label={`Answer inbox ${item.id}`} />
+            <button class="primary" disabled={busy !== "" || !answers[item.id]}>Answer</button>
+            <button type="button" disabled={busy !== ""} onclick={() => act("/api/forward", { inbox: item.id })}>
+              Send to planner
+            </button>
+          </div>
+        </form>
       {/each}
     </section>
-
-    <div class="columns">
-      <section class="panel tickets">
-        <div class="panel-heading">
-          <h2>Tickets</h2>
-          {#if needsTriage.length > 0}
-            <button
-              onclick={() => act("/api/approve", { tickets: [] })}
-              disabled={busy !== ""}
-            >
-              {busy === "/api/approve" ? "Approving…" : `Approve ${needsTriage.length}`}
-            </button>
-          {/if}
-        </div>
-        <ol>
-          {#each dashboard.tickets as ticket (ticket.number)}
-            <li class="ticket status-{ticket.status}">
-              <div class="ticket-number">{String(ticket.number).padStart(2, "0")}</div>
-              <div class="ticket-copy">
-                <a href={`/api/status`} onclick={(event) => event.preventDefault()}>
-                  {ticket.title || ticket.slug}
-                </a>
-                <p>
-                  {ticket.route} / {ticket.tier}
-                  {#if ticket.blocked_by.length}
-                    · blocked by {ticket.blocked_by.join(", ")}
-                  {/if}
-                </p>
-              </div>
-              <span class="status">{ticket.status}</span>
-            </li>
-          {:else}
-            <li class="empty">The planner has not written tickets yet.</li>
-          {/each}
-        </ol>
-        {#if dashboard.frontier.length}
-          <p class="frontier">
-            Frontier: {dashboard.frontier
-              .map((number) => String(number).padStart(2, "0"))
-              .join(", ")}
-          </p>
-        {/if}
-      </section>
-
-      <section class="panel inbox">
-        <div class="panel-heading">
-          <h2>Inbox</h2>
-          {#if dashboard.floor.status !== "live"}
-            <button
-              class="quiet"
-              onclick={() => act("/api/resume")}
-              disabled={busy !== ""}
-            >
-              Start ops
-            </button>
-          {/if}
-        </div>
-        {#each dashboard.inbox as item (item.id)}
-          <article class="inbox-item inbox-{item.status}">
-            <header>
-              <span class="inbox-id">{item.id}</span>
-              <strong>{item.question}</strong>
-            </header>
-            <p>
-              ticket {item.ticket} · {item.kind} · suggested tier
-              {item.suggested_tier} · {item.status}
-            </p>
-            {#if item.status === "open"}
-              <form
-                onsubmit={(event) => {
-                  event.preventDefault();
-                  void act("/api/answer", {
-                    inbox: item.id,
-                    text: answers[item.id] ?? "",
-                  });
-                }}
-              >
-                <input
-                  bind:value={answers[item.id]}
-                  placeholder="Answer for ops"
-                  aria-label={`Answer inbox ${item.id}`}
-                />
-                <button disabled={busy !== ""}>Send</button>
-                <button
-                  type="button"
-                  class="quiet"
-                  disabled={busy !== ""}
-                  onclick={() => act("/api/forward", { inbox: item.id })}
-                >
-                  Forward
-                </button>
-              </form>
-            {/if}
-          </article>
-        {:else}
-          <p class="empty">Nothing waiting on you.</p>
-        {/each}
-      </section>
-
-      <section class="panel floor">
-        <div class="panel-heading">
-          <h2>The floor</h2>
-          <span class="muted">{dashboard.floor.off_plan.length} off plan</span>
-        </div>
-        {#if dashboard.floor.ops}
-          <article class="session">
-            <span class="agent">ops</span>
-            <strong>{dashboard.floor.ops.model ?? "unknown model"}</strong>
-            <span>{dashboard.floor.ops.state}</span>
-          </article>
-        {/if}
-        {#each dashboard.floor.workers as worker (worker.id)}
-          <article class="session">
-            <span class="agent">{worker.agent || "worker"}</span>
-            <strong>{worker.model ?? "unknown model"}</strong>
-            <span>{worker.state}</span>
-            <small>{worker.title}</small>
-          </article>
-        {:else}
-          <p class="empty">No worker sessions yet.</p>
-        {/each}
-      </section>
-
-      <section class="panel logs">
-        <div class="panel-heading">
-          <h2>Live log</h2>
-          <span class="muted">{logs.length} events</span>
-        </div>
-        <ol>
-          {#each logs as log (log.session + String(log.seq) + log.kind)}
-            <li>
-              <span class="log-kind">{log.kind}</span>
-              <code>{log.data}</code>
-            </li>
-          {:else}
-            <li class="empty">
-              Waiting for durable session events. Status snapshots still update.
-            </li>
-          {/each}
-        </ol>
-      </section>
-    </div>
-  {:else}
-    <p class="loading">Reading the tracker…</p>
   {/if}
-</main>
+
+  <section class="progress" aria-label="Progress">
+    <div class="track">
+      {#each lanes as l (l.ticket.number)}
+        <span class="seg tone-{l.tone}" title={`${nn(l.ticket.number)} ${l.label}`}></span>
+      {/each}
+    </div>
+    <p>
+      <strong>{counts.done}/{counts.total}</strong> landed
+      {#if counts.work}· <strong>{counts.work}</strong> in progress{/if}
+      {#if dashboard.floor.ops}
+        · ops <span class="model">{shortModel(dashboard.floor.ops.model)}</span>
+        <span class="state state-{dashboard.floor.ops.state}">{dashboard.floor.ops.state}</span>
+        {#if dashboard.floor.ops.doing}
+          <code class="doing">{dashboard.floor.ops.doing}</code>
+          <span class="muted">{ago(dashboard.floor.ops.doing_at)}</span>
+        {/if}
+      {:else}
+        · <span class="muted">floor {dashboard.floor.status}</span>
+      {/if}
+      {#if dashboard.floor.off_plan.length}
+        · <span class="warn">{dashboard.floor.off_plan.length} session{dashboard.floor.off_plan.length === 1 ? "" : "s"} off plan</span>
+      {/if}
+      {#if dashboard.phase === "implementing"}
+        <button class="link" disabled={busy !== ""} onclick={() => act("/api/resume")}
+          title="Start a fresh ops session from the tracker on disk">
+          {dashboard.floor.ops ? "restart ops" : "start ops"}
+        </button>
+      {/if}
+    </p>
+  </section>
+
+  <div class="grid">
+    <section class="lanes" aria-label="Tickets">
+      {#if lanes.length === 0}
+        <p class="empty">Planning upstairs. Tickets appear here once the planner writes them.</p>
+      {/if}
+      {#each lanes as l (l.ticket.number)}
+        <button class="lane tone-{l.tone}" class:open={selected === l.ticket.number} onclick={() => open(l.ticket.number)}>
+          <span class="num">{nn(l.ticket.number)}</span>
+          <span class="body">
+            <span class="title">{l.ticket.title.replace(/^\d+:\s*/, "") || l.ticket.slug}</span>
+            <span class="sub">
+              <span class="status">{l.label}</span>
+              {#if l.worker}
+                · {l.worker.agent || l.ticket.tier} <span class="model">{shortModel(l.worker.model)}</span>
+                · {money(l.worker.cost)}
+              {:else}
+                · {l.ticket.route === "upstairs" ? "upstairs" : l.ticket.tier}
+              {/if}
+            </span>
+            {#if l.worker?.doing && l.tone === "work"}
+              <span class="live">
+                <code>{l.worker.doing}</code>
+                <span class="muted">{ago(l.worker.doing_at)}</span>
+              </span>
+            {/if}
+          </span>
+        </button>
+      {/each}
+      {#if dashboard.phase === "review"}
+        <p class="note">Every ticket is closed. The planner reviews next and records the verdict in the spec.</p>
+      {/if}
+    </section>
+
+    <aside class="side">
+      {#if selected !== null}
+        {@const t = dashboard.tickets.find((x) => x.number === selected)}
+        <div class="detail">
+          <div class="detail-head">
+            <h2>{t?.title ?? nn(selected)}</h2>
+            <button class="link" onclick={() => open(selected!)} aria-label="Close ticket">close</button>
+          </div>
+          {#if t}
+            <p class="facts">
+              <span>verify <code>{t.verify}</code></span>
+              <span>touches <code>{t.touches.join("  ")}</code></span>
+            </p>
+          {/if}
+          <div class="tabs" role="tablist">
+            <button role="tab" aria-selected={tab === "ticket"} onclick={() => (tab = "ticket")}>Ticket</button>
+            <button role="tab" aria-selected={tab === "report"} disabled={!detail?.report} onclick={() => (tab = "report")}>Report</button>
+            <button role="tab" aria-selected={tab === "diff"} disabled={!detail?.diff} onclick={() => (tab = "diff")}>Diff</button>
+          </div>
+          {#if !detail}
+            <p class="empty">Loading…</p>
+          {:else if tab === "diff" && detail.diff}
+            <pre class="doc diff">{#each detail.diff.split("\n") as line, i (i)}<span class={diffClass(line)}>{line}
+</span>{/each}</pre>
+          {:else if tab === "report" && detail.report}
+            <pre class="doc">{detail.report}</pre>
+          {:else}
+            <pre class="doc">{detail.ticket}</pre>
+          {/if}
+        </div>
+      {:else}
+        <h2 class="side-title">Activity</h2>
+        <ol class="feed">
+          {#each dashboard.activity as a (a.session + a.at + a.text)}
+            <li class:failed={a.failed}>
+              <time>{clock(a.at)}</time>
+              <span class="who" class:ops={a.who === "ops"}>{a.who}</span>
+              <span class="what">{a.text}{a.failed ? " — denied or failed" : ""}</span>
+            </li>
+          {:else}
+            <li class="empty">Nothing on the floor yet.</li>
+          {/each}
+        </ol>
+      {/if}
+    </aside>
+  </div>
+{:else}
+  <p class="loading">{problem || "Reading the tracker…"}</p>
+{/if}
 
 <style>
   :global(:root) {
-    color-scheme: dark;
-    font-family: ui-sans-serif, system-ui, sans-serif;
-    background: #101214;
-    color: #e7e3da;
+    --bg: #f6f5f2;
+    --panel: #ffffff;
+    --line: #e3e0d8;
+    --text: #1d1c1a;
+    --muted: #6f6b63;
+    --accent: #2f5bd3;
+    --work: #2f5bd3;
+    --done: #2e8a57;
+    --ask: #c2412d;
+    --gate: #b7791f;
+    --wait: #9a958b;
+    --add: #e6f4ea;
+    --del: #fbe9e7;
+    color-scheme: light;
   }
-
+  @media (prefers-color-scheme: dark) {
+    :global(:root) {
+      --bg: #121315;
+      --panel: #1a1c1f;
+      --line: #2b2e33;
+      --text: #e8e6e1;
+      --muted: #9a968e;
+      --accent: #7aa2ff;
+      --work: #7aa2ff;
+      --done: #5cc58a;
+      --ask: #ff7a66;
+      --gate: #e8b04b;
+      --wait: #6f6b63;
+      --add: #16301f;
+      --del: #3a1d1a;
+      color-scheme: dark;
+    }
+  }
+  :global(body) {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
   :global(*) {
     box-sizing: border-box;
   }
-
-  :global(body) {
-    margin: 0;
-    min-width: 320px;
-    background:
-      radial-gradient(circle at 15% -10%, #24303a 0, transparent 36rem),
-      #101214;
+  code,
+  pre,
+  .num,
+  time,
+  .model {
+    font-family: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+    font-size: 12.5px;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    border-radius: 6px;
+    padding: 6px 12px;
+  }
+  button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  button.link {
+    border: 0;
+    background: none;
+    padding: 0 0 0 6px;
+    color: var(--accent);
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .warn {
+    color: var(--ask);
   }
 
-  main {
-    width: min(1440px, 100%);
-    margin: 0 auto;
-    padding: 2rem;
-  }
-
-  .masthead {
+  .bar {
     display: flex;
-    align-items: end;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    align-items: center;
     justify-content: space-between;
-    gap: 2rem;
-    border-bottom: 1px solid #343b40;
-    padding-bottom: 1.25rem;
-    margin-bottom: 1.25rem;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    position: sticky;
+    top: 0;
+    z-index: 2;
   }
-
-  .eyebrow {
-    margin: 0 0 0.4rem;
-    color: #d7a75d;
-    font: 600 0.7rem/1 ui-monospace, monospace;
-    letter-spacing: 0.18em;
+  .ident,
+  .spend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
   }
-
+  .brand {
+    color: var(--muted);
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
   h1 {
     margin: 0;
-    font-size: clamp(2rem, 5vw, 4rem);
-    letter-spacing: -0.04em;
-    line-height: 0.95;
+    font-size: 17px;
   }
-
-  .vitals {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    justify-content: end;
-    gap: 0.6rem;
-    color: #9aa3a8;
-    font-size: 0.8rem;
-  }
-
-  .pill,
-  .verdict,
-  .status {
-    border: 1px solid #3e484e;
+  .chip {
+    border: 1px solid var(--line);
     border-radius: 999px;
-    padding: 0.2rem 0.55rem;
-    font: 600 0.7rem/1.4 ui-monospace, monospace;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    padding: 1px 9px;
+    font-size: 12px;
   }
-
+  .phase-implementing {
+    color: var(--work);
+    border-color: currentColor;
+  }
   .phase-review,
-  .verdict-accepted,
-  .status-resolved {
-    border-color: #3f7a57;
-    color: #8ed2a5;
+  .verdict-accepted {
+    color: var(--done);
+    border-color: currentColor;
   }
-
-  .phase-implementing,
-  .status-claimed {
-    border-color: #7c6739;
-    color: #e0bd77;
+  .verdict-rework {
+    color: var(--gate);
+    border-color: currentColor;
   }
-
-  .verdict-rework,
-  .status-needs-info {
-    border-color: #8e4b4b;
-    color: #ee9292;
+  .spend {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .spend strong {
+    color: var(--text);
+  }
+  .window {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .meter {
+    width: 44px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--line);
+    overflow: hidden;
+  }
+  .meter span {
+    display: block;
+    height: 100%;
+    background: var(--muted);
+  }
+  .window.hot {
+    color: var(--ask);
+  }
+  .window.hot .meter span {
+    background: var(--ask);
   }
 
   .problem {
-    border: 1px solid #7d3e3e;
-    background: #2a1717;
-    color: #ffb4b4;
-    padding: 0.75rem 1rem;
-    border-radius: 0.4rem;
+    margin: 12px 20px 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: var(--del);
+    color: var(--ask);
   }
 
-  .summary {
+  .attention {
+    margin: 14px 20px 0;
+    border: 1px solid var(--gate);
+    border-radius: 8px;
+    background: var(--panel);
+  }
+  .ask-row {
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 14px;
+    flex-wrap: wrap;
+  }
+  .ask-row + .ask-row {
+    border-top: 1px solid var(--line);
+  }
+  .ask-row p {
+    margin: 0;
+    flex: 1 1 320px;
+  }
+  .answer {
+    display: flex;
+    gap: 8px;
+    flex: 1 1 420px;
+  }
+  .answer input {
+    flex: 1;
+    font: inherit;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .progress {
+    margin: 14px 20px 0;
+  }
+  .track {
+    display: flex;
+    gap: 3px;
+    height: 8px;
+  }
+  .seg {
+    flex: 1;
+    border-radius: 2px;
+    background: var(--line);
+  }
+  .seg.tone-done {
+    background: var(--done);
+  }
+  .seg.tone-work {
+    background: var(--work);
+  }
+  .seg.tone-ask {
+    background: var(--ask);
+  }
+  .seg.tone-gate {
+    background: var(--gate);
+  }
+  .progress p {
+    margin: 8px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .state-busy {
+    color: var(--work);
+  }
+  .doing {
+    max-width: 52ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .grid {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 1px;
-    background: #343b40;
-    border: 1px solid #343b40;
-    margin-bottom: 1.25rem;
+    grid-template-columns: minmax(0, 3fr) minmax(320px, 2fr);
+    gap: 16px;
+    padding: 14px 20px 24px;
+    align-items: start;
+  }
+  @media (max-width: 900px) {
+    .grid {
+      grid-template-columns: 1fr;
+      padding: 14px 16px 24px;
+    }
+    .bar,
+    .progress,
+    .attention,
+    .problem {
+      margin-left: 16px;
+      margin-right: 16px;
+    }
+    .bar {
+      margin: 0;
+      padding: 10px 16px;
+    }
   }
 
-  .summary > div {
+  .lanes {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
-    background: #15191c;
-    padding: 0.8rem 1rem;
-    min-width: 0;
+    gap: 6px;
   }
-
-  .summary strong {
-    font: 600 1.25rem/1.2 ui-monospace, monospace;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .summary span {
-    color: #858f95;
-    font-size: 0.75rem;
-  }
-
-  .usage {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 1rem;
-    margin-bottom: 1rem;
-  }
-
-  .provider {
-    border: 1px solid #343b40;
-    background: #15191c;
-    padding: 0.8rem 1rem;
-  }
-
-  .provider > header {
+  .lane {
     display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 1rem;
-    margin-bottom: 0.55rem;
+    gap: 14px;
+    align-items: flex-start;
+    text-align: left;
+    padding: 10px 14px;
+    border-radius: 8px;
+    border-left: 4px solid var(--line);
   }
-
-  .provider > header strong {
-    color: #d7a75d;
-    font: 600 0.9rem/1 ui-monospace, monospace;
+  .lane:hover,
+  .lane.open {
+    border-color: var(--accent);
   }
-
-  .meter {
-    display: grid;
-    grid-template-columns: 3.8rem minmax(0, 1fr) 2.5rem auto;
-    gap: 0.55rem;
-    align-items: center;
-    padding: 0.22rem 0;
-    color: #9aa3a8;
-    font-size: 0.72rem;
+  .lane.tone-work {
+    border-left-color: var(--work);
   }
-
-  .meter > strong {
-    color: #e7e3da;
-    text-align: right;
-    font: 600 0.72rem/1 ui-monospace, monospace;
+  .lane.tone-done {
+    border-left-color: var(--done);
   }
-
-  .meter > small {
-    min-width: 7.5rem;
-    text-align: right;
-    color: #69757c;
+  .lane.tone-ask {
+    border-left-color: var(--ask);
   }
-
-  .track {
-    height: 0.38rem;
-    overflow: hidden;
-    background: #262d31;
-    border-radius: 999px;
+  .lane.tone-gate {
+    border-left-color: var(--gate);
   }
-
-  .fill {
-    height: 100%;
-    background: #d7a75d;
+  .lane.tone-done .title {
+    color: var(--muted);
   }
-
-  .fill.hot,
-  .limited .fill {
-    background: #e06c6c;
+  .num {
+    color: var(--muted);
+    font-size: 15px;
+    padding-top: 1px;
   }
-
-  .columns {
-    display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-    gap: 1rem;
-    align-items: start;
-  }
-
-  .panel {
-    border: 1px solid #343b40;
-    background: #15191c;
-    min-width: 0;
-  }
-
-  .panel-heading {
+  .body {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    border-bottom: 1px solid #2d3439;
-    padding: 0.8rem 1rem;
-  }
-
-  h2 {
-    margin: 0;
-    font-size: 0.8rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #b8c0c4;
-  }
-
-  button {
-    border: 1px solid #c09553;
-    border-radius: 0.3rem;
-    background: #d7a75d;
-    color: #17120b;
-    padding: 0.35rem 0.7rem;
-    font: 600 0.75rem/1.2 ui-monospace, monospace;
-    cursor: pointer;
-  }
-
-  button:disabled {
-    opacity: 0.5;
-    cursor: wait;
-  }
-
-  button.quiet {
-    background: transparent;
-    color: #cfd5d7;
-    border-color: #3e484e;
-  }
-
-  ol {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .ticket {
-    display: grid;
-    grid-template-columns: 3rem minmax(0, 1fr) auto;
-    gap: 1rem;
-    align-items: center;
-    padding: 0.9rem 1rem;
-    border-bottom: 1px solid #252c30;
-  }
-
-  .ticket:last-child {
-    border-bottom: 0;
-  }
-
-  .ticket-number {
-    color: #69757c;
-    font: 600 1.5rem/1 ui-monospace, monospace;
-  }
-
-  .ticket-copy {
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
-
-  .ticket-copy a {
-    color: inherit;
-    text-decoration: none;
+  .title {
     font-weight: 600;
   }
-
-  .ticket-copy p,
-  .inbox-item p,
-  .session small {
-    margin: 0.25rem 0 0;
-    color: #858f95;
-    font-size: 0.75rem;
+  .sub {
+    color: var(--muted);
+    font-size: 13px;
   }
-
-  .frontier {
-    margin: 0;
-    border-top: 1px solid #2d3439;
-    padding: 0.7rem 1rem;
-    color: #d7a75d;
-    font: 0.75rem/1.4 ui-monospace, monospace;
+  .tone-work .status {
+    color: var(--work);
   }
-
-  .inbox-item {
-    padding: 1rem;
-    border-bottom: 1px solid #252c30;
+  .tone-done .status {
+    color: var(--done);
   }
-
-  .inbox-item:last-child {
-    border-bottom: 0;
+  .tone-ask .status {
+    color: var(--ask);
   }
-
-  .inbox-item header {
+  .tone-gate .status {
+    color: var(--gate);
+  }
+  .live {
     display: flex;
-    gap: 0.6rem;
-    align-items: start;
-  }
-
-  .inbox-id {
-    color: #d7a75d;
-    font: 600 0.8rem/1.6 ui-monospace, monospace;
-  }
-
-  .inbox-answered,
-  .inbox-forwarded {
-    opacity: 0.55;
-  }
-
-  form {
-    display: flex;
-    gap: 0.4rem;
-    margin-top: 0.75rem;
-  }
-
-  input {
-    flex: 1;
+    gap: 8px;
+    align-items: baseline;
     min-width: 0;
-    border: 1px solid #3e484e;
-    border-radius: 0.3rem;
-    background: #101316;
-    color: #e7e3da;
-    padding: 0.4rem 0.6rem;
-    font: 0.8rem/1.3 ui-sans-serif, system-ui, sans-serif;
   }
-
-  .session {
-    display: grid;
-    grid-template-columns: 5rem minmax(0, 1fr) auto;
-    gap: 0.75rem;
-    align-items: center;
-    padding: 0.7rem 1rem;
-    border-bottom: 1px solid #252c30;
-  }
-
-  .session:last-child {
-    border-bottom: 0;
-  }
-
-  .agent,
-  .log-kind {
-    color: #8ed2a5;
-    font: 600 0.7rem/1.4 ui-monospace, monospace;
-    text-transform: uppercase;
-  }
-
-  .session strong {
+  .live code {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font: 0.8rem/1.4 ui-monospace, monospace;
+  }
+  .live .muted {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .lane.tone-done {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .note,
+  .empty {
+    color: var(--muted);
+    margin: 8px 2px;
   }
 
-  .session small {
-    grid-column: 2 / -1;
-  }
-
-  .logs ol {
-    max-height: 22rem;
+  .side {
+    position: sticky;
+    top: 64px;
+    max-height: calc(100vh - 80px);
     overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
   }
-
-  .logs li {
-    padding: 0.55rem 1rem;
-    border-bottom: 1px solid #252c30;
+  .side-title,
+  .detail h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .side-title {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .feed {
+    list-style: none;
+    margin: 0;
+    padding: 6px 0;
+  }
+  .feed li {
     display: grid;
-    grid-template-columns: 9rem minmax(0, 1fr);
-    gap: 0.75rem;
+    grid-template-columns: auto 34px minmax(0, 1fr);
+    gap: 8px;
+    padding: 3px 14px;
+    font-size: 13px;
+  }
+  .feed time {
+    color: var(--muted);
+  }
+  .who {
+    text-align: center;
+    border-radius: 4px;
+    font-size: 12px;
+    background: var(--bg);
+    color: var(--work);
+  }
+  .who.ops {
+    color: var(--muted);
+  }
+  .what {
+    overflow-wrap: anywhere;
+  }
+  .feed li.failed .what {
+    color: var(--ask);
   }
 
-  .logs code {
-    color: #9aa3a8;
-    font: 0.7rem/1.4 ui-monospace, monospace;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .detail {
+    padding: 12px 14px;
   }
-
-  .muted,
-  .empty,
+  .detail-head {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .facts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--muted);
+    margin: 6px 0 10px;
+    font-size: 13px;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+  .tabs button {
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: none;
+    padding: 4px 8px;
+  }
+  .tabs button[aria-selected="true"] {
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+  .doc {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .diff span {
+    display: block;
+  }
+  .diff .add {
+    background: var(--add);
+  }
+  .diff .del {
+    background: var(--del);
+  }
+  .diff .meta {
+    color: var(--muted);
+  }
   .loading {
-    color: #858f95;
-    font-size: 0.8rem;
-  }
-
-  .empty,
-  .loading {
-    padding: 1rem;
-  }
-
-  @media (max-width: 900px) {
-    main {
-      padding: 1rem;
-    }
-
-    .masthead {
-      align-items: start;
-      flex-direction: column;
-      gap: 1rem;
-    }
-
-    .vitals {
-      justify-content: start;
-    }
-
-    .summary {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .floor-state {
-      grid-column: span 2;
-    }
-
-    .usage,
-    .columns {
-      grid-template-columns: 1fr;
-    }
+    padding: 40px 20px;
+    color: var(--muted);
   }
 </style>

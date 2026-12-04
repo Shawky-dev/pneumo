@@ -184,13 +184,13 @@ All floor models are `opencode-go/<id>`.
 
 Rust. A Cargo workspace:
 
-- **`pneumo-core`** — state, policy, the opencode boundary, and the API every front end uses: **commands** (`init`, `feature start`, `up`, `approve`, `claim`, `resolve`, `ask`, `answer`, `forward`, `retriage`, `wait`, `resume`, `models`), **queries** (`status(feature)`: tickets, frontier, inbox, worker liveness, costs), and one **`subscribe()`** stream merging tracker snapshots with opencode's session log, replayed from an exclusive sequence cursor. No user I/O.
+- **`pneumo-core`** — state, policy, the opencode boundary, and the API every front end uses: **commands** (`init`, `feature start`, `up`, `approve`, `claim`, `land`, `resolve`, `ask`, `answer`, `forward`, `retriage`, `wait`, `resume`, `models`), **queries** (`status(feature)`: tickets, frontier, inbox, worker liveness, costs), and one **`subscribe()`** stream of snapshots: tracker state plus each floor session's latest messages (`GET /api/session/{id}/message?limit=`), summarised into a per-session "doing now" line and an activity feed. No user I/O.
 - **`pneumo-web`** — `axum`; JSON status, approve/answer/forward/retriage/resume commands, one SSE stream and the built SPA. Routes delegate to the core.
 - **`pneumo`** — the `clap` binary. `pneumo view` starts the web server; every other subcommand calls the core directly.
 
 Rules: **every user action is a core command first** (if it isn't reachable from the CLI, it doesn't exist); **the core is a library, not a daemon**; **one boundary module talks to opencode** over HTTP (`ureq`, Basic auth from `$XDG_STATE_HOME/opencode/service.json`, a handful of hand-written endpoints, each checked against a recorded copy of the installed version's API).
 
-**The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies HTTP to Vite, while HMR's websocket connects directly to Vite. `pneumo up` passes a session-only status-line override that records Claude's cost and limits, then passes the same JSON to the user's existing status-line command. A future TUI (`ratatui`) is one more crate.
+**The view** is a Svelte 5 SPA, laid out around the work: a "needs you" strip (approval, inbox answers), a progress line with what ops is doing, one lane per ticket (status in words, worker, model, cost, live action) and an activity feed; a ticket opens its file, report and landed diff. It renders state and calls core commands over HTTP; it never writes files. The server answers only requests whose `Host` is loopback, so a DNS-rebinding page can't reach its commands. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies HTTP to Vite, while HMR's websocket connects directly to Vite. `pneumo up` passes a session-only status-line override that records Claude's cost and limits, then passes the same JSON to the user's existing status-line command. A future TUI (`ratatui`) is one more crate.
 
 ## 14. Packaging
 
@@ -226,7 +226,6 @@ Still open:
 - `worker-strong` in a real budget-exhaustion retry; the first sandbox needed no retry.
 - Real Go spend reconciliation. opencode returns zero cost fields, so Pneumo computes spend from tokens and catalog prices; it has not been checked against the provider invoice.
 - Region preflight. The model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
-- Durable log payload retention. The installed opencode service returned only the `log.synced` watermark; status snapshots carry progress until retention is enabled.
 - Dev HMR through `pneumo view --dev`; the HTTP proxy works, and Vite's websocket remains a direct connection to port 5173.
 - Usage freshness. Claude limits update only from an active planner's status line, Claude cost is that session's estimate, and the opencode usage route is undocumented and percentage-only.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.

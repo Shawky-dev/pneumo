@@ -29,6 +29,8 @@ pub struct Dashboard {
     pub inbox: Vec<InboxView>,
     pub floor: FloorView,
     pub usage: UsageView,
+    /// The floor's latest tool calls and messages, newest first.
+    pub activity: Vec<ActivityView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -61,7 +63,12 @@ pub struct TicketView {
     pub route: String,
     pub tier: String,
     pub blocked_by: Vec<u32>,
+    /// Blockers not yet resolved or wontfix.
+    pub waiting_on: Vec<u32>,
     pub touches: Vec<String>,
+    pub verify: String,
+    /// The implementation commit its report names, once landed.
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -93,21 +100,39 @@ pub struct SessionView {
     pub state: String,
     pub cost: f64,
     pub outcome: Option<String>,
+    /// The ticket a worker session works, read from its title.
+    pub ticket: Option<u32>,
+    /// What the session did last, and when (ms since the epoch).
+    pub doing: Option<String>,
+    pub doing_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
-pub struct LogView {
+pub struct ActivityView {
+    /// Milliseconds since the epoch.
+    pub at: i64,
     pub session: String,
-    pub seq: Option<u64>,
-    pub kind: String,
-    pub data: String,
+    /// `ops`, or the worker's ticket number such as `02`.
+    pub who: String,
+    pub text: String,
+    pub failed: bool,
+}
+
+/// One ticket's documents, for the view's detail pane.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct TicketDetail {
+    pub number: u32,
+    pub ticket: String,
+    pub report: Option<String>,
+    pub commit: Option<String>,
+    /// `git show --stat --patch` of the commit, capped.
+    pub diff: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct EventView {
     pub kind: String,
     pub dashboard: Option<Dashboard>,
-    pub log: Option<LogView>,
     pub message: Option<String>,
 }
 
@@ -166,6 +191,7 @@ pub fn dashboard(
     let resolved = commands::plan(project, Some(slug), pressure).ok();
     let spec = feature.spec.as_ref();
     let phase = phase(&feature);
+    let closed = |n: &u32| feature.ticket(*n).is_none_or(|b| b.status.is_closed());
     let tickets = feature
         .tickets
         .iter()
@@ -177,7 +203,15 @@ pub fn dashboard(
             route: t.meta.route.as_str().into(),
             tier: t.meta.tier.as_str().into(),
             blocked_by: t.blocked_by.clone(),
+            waiting_on: t
+                .blocked_by
+                .iter()
+                .copied()
+                .filter(|n| !closed(n))
+                .collect(),
             touches: t.meta.touches.clone(),
+            verify: t.meta.verify.clone(),
+            commit: report_of(&feature, t).and_then(|r| r.meta.commit.clone()),
         })
         .collect();
     let inbox = feature
@@ -197,7 +231,7 @@ pub fn dashboard(
             question: feature::heading(&item.path).unwrap_or_default(),
         })
         .collect();
-    let floor = floor_view(project, slug, resolved.as_ref());
+    let (floor, activity) = floor_view(project, slug, resolved.as_ref());
     let usage = usage_view(project, floor.cost);
     Ok(Dashboard {
         feature: slug.into(),
@@ -220,6 +254,45 @@ pub fn dashboard(
         inbox,
         floor,
         usage,
+        activity,
+    })
+}
+
+fn report_of<'a>(feature: &'a Feature, t: &feature::Ticket) -> Option<&'a feature::Report> {
+    let name = t.path.file_name()?;
+    feature
+        .reports
+        .iter()
+        .find(|r| r.path.file_name() == Some(name))
+        .filter(|r| {
+            r.meta
+                .commit
+                .as_deref()
+                .is_some_and(|c| !c.starts_with('<'))
+        })
+}
+
+/// A ticket's own file, its report, and the diff of the commit that landed it.
+pub fn ticket_detail(project: &Project, slug: &str, number: u32) -> Result<TicketDetail, Error> {
+    let feature = project.feature(slug)?;
+    let Some(t) = feature.ticket(number) else {
+        return Err(Error::Refused(format!("{slug} has no ticket {number:02}")));
+    };
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).ok();
+    let report = t
+        .path
+        .file_name()
+        .map(|name| feature.dir.join("reports").join(name));
+    let commit = report_of(&feature, t).and_then(|r| r.meta.commit.clone());
+    let diff = commit
+        .as_deref()
+        .and_then(|sha| crate::git::show(&project.root, sha, 200_000).ok());
+    Ok(TicketDetail {
+        number,
+        ticket: read(&t.path).unwrap_or_default(),
+        report: report.as_deref().and_then(read),
+        commit,
+        diff,
     })
 }
 
@@ -287,14 +360,26 @@ fn phase(feature: &Feature) -> &'static str {
     }
 }
 
-fn floor_view(project: &Project, slug: &str, resolved: Option<&Resolved>) -> FloorView {
-    let empty = |status: &str, detail: Option<String>| FloorView {
-        status: status.into(),
-        detail,
-        ops: None,
-        workers: Vec::new(),
-        off_plan: Vec::new(),
-        cost: 0.0,
+/// Messages read per session on each poll: enough for the latest activity.
+const RECENT_MESSAGES: usize = 6;
+/// Activity entries the view keeps.
+const ACTIVITY: usize = 60;
+
+fn floor_view(
+    project: &Project,
+    slug: &str,
+    resolved: Option<&Resolved>,
+) -> (FloorView, Vec<ActivityView>) {
+    let empty = |status: &str, detail: Option<String>| {
+        let view = FloorView {
+            status: status.into(),
+            detail,
+            ops: None,
+            workers: Vec::new(),
+            off_plan: Vec::new(),
+            cost: 0.0,
+        };
+        (view, Vec::new())
     };
     let client = match Client::connect() {
         Ok(client) => client,
@@ -305,6 +390,31 @@ fn floor_view(project: &Project, slug: &str, resolved: Option<&Resolved>) -> Flo
         Ok(None) => return empty("not handed off", None),
         Err(e) => return empty("unavailable", Some(e.to_string())),
     };
+    let mut activity = Vec::new();
+    let root = format!("{}/", project.root.display());
+    let mut session = |s: &SessionInfo, who: String| {
+        let recent = client
+            .messages(&s.id, RECENT_MESSAGES)
+            .map(|messages| summarise(&messages, &s.id, &who, &root))
+            .unwrap_or_default();
+        let view = session_view(s, &floor, recent.first());
+        activity.extend(recent);
+        view
+    };
+    let ops = session(&floor.ops, "ops".into());
+    let workers: Vec<SessionView> = floor
+        .workers
+        .iter()
+        .map(|s| {
+            let who = s.title.as_deref().and_then(ticket_of).map_or_else(
+                || s.agent.clone().unwrap_or_default(),
+                |n| format!("{n:02}"),
+            );
+            session(s, who)
+        })
+        .collect();
+    activity.sort_by_key(|a| std::cmp::Reverse(a.at));
+    activity.truncate(ACTIVITY);
     let off_plan = resolved.map_or_else(Vec::new, |resolved| {
         floor
             .off_plan(resolved)
@@ -312,21 +422,120 @@ fn floor_view(project: &Project, slug: &str, resolved: Option<&Resolved>) -> Flo
             .map(|s| s.id.clone())
             .collect()
     });
-    FloorView {
+    let view = FloorView {
         status: "live".into(),
         detail: None,
-        ops: Some(session_view(&floor.ops, &floor)),
-        workers: floor
-            .workers
-            .iter()
-            .map(|s| session_view(s, &floor))
-            .collect(),
+        ops: Some(ops),
+        workers,
         off_plan,
         cost: floor.cost(),
+    };
+    (view, activity)
+}
+
+/// The ticket number in a worker session's title: `Implement ticket 03 …`
+/// or `03: Title`.
+fn ticket_of(title: &str) -> Option<u32> {
+    let lower = title.to_lowercase();
+    let digits = match lower.find("ticket ") {
+        Some(i) => &lower[i + "ticket ".len()..],
+        None => &lower[..],
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().ok()
+}
+
+/// One line per tool call or reply in `messages` (newest first, as opencode
+/// returns them), newest first.
+/// Paths come back relative to `root`, which ends in `/`.
+fn summarise(
+    messages: &[serde_json::Value],
+    session: &str,
+    who: &str,
+    root: &str,
+) -> Vec<ActivityView> {
+    let mut out = Vec::new();
+    for message in messages {
+        let message_at = message
+            .pointer("/time/created")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or_default();
+        let parts = message
+            .get("content")
+            .and_then(serde_json::Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for part in parts.iter().rev() {
+            let at = part
+                .pointer("/time/created")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(message_at);
+            let Some((text, failed)) = describe(part) else {
+                continue;
+            };
+            let cd = format!("cd {} && ", root.trim_end_matches('/'));
+            let text = text.replace(&cd, "").replace(root, "");
+            out.push(ActivityView {
+                at,
+                session: session.into(),
+                who: who.into(),
+                text,
+                failed,
+            });
+        }
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.at));
+    out
+}
+
+fn describe(part: &serde_json::Value) -> Option<(String, bool)> {
+    let str_at = |pointer: &str| part.pointer(pointer).and_then(serde_json::Value::as_str);
+    let clip = |text: &str, max: usize| {
+        let line = text
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        if line.chars().count() > max {
+            format!("{}…", line.chars().take(max).collect::<String>())
+        } else {
+            line.to_string()
+        }
+    };
+    match str_at("/type")? {
+        "text" => {
+            let text = clip(&str_at("/text")?.replace(['*', '`'], ""), 140);
+            (!text.is_empty()).then_some((text, false))
+        }
+        "tool" => {
+            let name = str_at("/name").unwrap_or("tool");
+            let input = |key: &str| str_at(&format!("/state/input/{key}"));
+            let text = match name {
+                "shell" => format!("$ {}", clip(input("command").unwrap_or(""), 100)),
+                "read" => format!("read {}", input("path").unwrap_or("")),
+                "write" | "edit" | "patch" => format!("edit {}", input("path").unwrap_or("")),
+                "glob" | "grep" => format!("search {}", input("pattern").unwrap_or("")),
+                "subagent" => format!(
+                    "dispatch {} · {}",
+                    input("agent").unwrap_or("worker"),
+                    clip(input("description").unwrap_or(""), 60)
+                ),
+                other => other.to_string(),
+            };
+            let status = str_at("/state/status");
+            let failed = status == Some("error");
+            Some((text, failed))
+        }
+        _ => None,
     }
 }
 
-fn session_view(session: &SessionInfo, floor: &Floor) -> SessionView {
+fn session_view(
+    session: &SessionInfo,
+    floor: &Floor,
+    latest: Option<&ActivityView>,
+) -> SessionView {
     SessionView {
         id: session.id.clone(),
         title: session.title.clone().unwrap_or_default(),
@@ -340,11 +549,13 @@ fn session_view(session: &SessionInfo, floor: &Floor) -> SessionView {
         .into(),
         cost: session.cost,
         outcome: session.outcome.clone(),
+        ticket: session.title.as_deref().and_then(ticket_of),
+        doing: latest.map(|a| a.text.clone()),
+        doing_at: latest.map(|a| a.at),
     }
 }
 
-/// Polls the tracker and the ops session's durable log, merging both into one
-/// event stream. Replayed log events advance an exclusive sequence cursor.
+/// Polls the tracker and the floor, sending a snapshot whenever it changes.
 pub fn subscribe(project: &Project, slug: &str, pressure: Option<Pressure>) -> Subscription {
     let (sender, receiver) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
@@ -354,83 +565,35 @@ pub fn subscribe(project: &Project, slug: &str, pressure: Option<Pressure>) -> S
     thread::spawn(move || {
         let mut last_snapshot: Option<Dashboard> = None;
         let mut last_problem: Option<String> = None;
-        let mut log_session: Option<String> = None;
-        let mut after: Option<u64> = None;
         while !stopped.load(Ordering::Relaxed) {
-            match dashboard(&project, &slug, pressure) {
+            let event = match dashboard(&project, &slug, pressure) {
                 Ok(dashboard) => {
                     last_problem = None;
-                    if last_snapshot.as_ref() != Some(&dashboard) {
+                    (last_snapshot.as_ref() != Some(&dashboard)).then(|| {
                         last_snapshot = Some(dashboard.clone());
-                        if sender
-                            .send(EventView {
-                                kind: "snapshot".into(),
-                                dashboard: Some(dashboard.clone()),
-                                log: None,
-                                message: None,
-                            })
-                            .is_err()
-                        {
-                            break;
+                        EventView {
+                            kind: "snapshot".into(),
+                            dashboard: Some(dashboard),
+                            message: None,
                         }
-                    }
-                    if let Some(ops) = dashboard.floor.ops.as_ref()
-                        && let Ok(client) = Client::connect()
-                    {
-                        if log_session.as_deref() != Some(ops.id.as_str()) {
-                            log_session = Some(ops.id.clone());
-                            after = None;
-                        }
-                        if let Ok(events) = client.session_log(&ops.id, after) {
-                            for event in events {
-                                let seq = event.get("seq").and_then(serde_json::Value::as_u64);
-                                after = after.max(seq);
-                                let kind = event
-                                    .get("type")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("event");
-                                // The watermark repeats on every poll; it moves
-                                // the cursor but is not a user-visible event.
-                                if kind == "log.synced" {
-                                    continue;
-                                }
-                                if sender
-                                    .send(EventView {
-                                        kind: "log".into(),
-                                        dashboard: None,
-                                        log: Some(LogView {
-                                            session: ops.id.clone(),
-                                            seq,
-                                            kind: kind.into(),
-                                            data: event.to_string(),
-                                        }),
-                                        message: None,
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                    }
+                    })
                 }
                 Err(e) => {
                     let message = e.to_string();
-                    if last_problem.as_deref() != Some(&message) {
+                    (last_problem.as_deref() != Some(&message)).then(|| {
                         last_problem = Some(message.clone());
-                        if sender
-                            .send(EventView {
-                                kind: "problem".into(),
-                                dashboard: None,
-                                log: None,
-                                message: Some(message),
-                            })
-                            .is_err()
-                        {
-                            break;
+                        EventView {
+                            kind: "problem".into(),
+                            dashboard: None,
+                            message: Some(message),
                         }
-                    }
+                    })
                 }
+            };
+            if let Some(event) = event
+                && sender.send(event).is_err()
+            {
+                break;
             }
             thread::sleep(Duration::from_secs(1));
         }
@@ -456,7 +619,8 @@ mod tests {
             InboxView::decl(&config),
             FloorView::decl(&config),
             SessionView::decl(&config),
-            LogView::decl(&config),
+            ActivityView::decl(&config),
+            TicketDetail::decl(&config),
             EventView::decl(&config),
             ApproveRequest::decl(&config),
             TicketRequest::decl(&config),
@@ -484,6 +648,49 @@ mod tests {
         assert_eq!(
             committed, expected,
             "web/src/api/types.ts is stale; run `UPDATE_TYPES=1 cargo test -p pneumo-core generated_types_are_current`"
+        );
+    }
+
+    #[test]
+    fn worker_titles_name_their_ticket() {
+        assert_eq!(ticket_of("Implement ticket 03 category codes"), Some(3));
+        assert_eq!(ticket_of("07: Validate creation input"), Some(7));
+        assert_eq!(ticket_of("Extend 01 seam"), None);
+    }
+
+    #[test]
+    fn activity_summarises_tool_calls_and_replies_newest_first() {
+        let messages: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+              {"time": {"created": 20}, "content": [
+                {"type": "reasoning", "text": "thinking"},
+                {"type": "tool", "name": "shell", "time": {"created": 21},
+                 "state": {"status": "error", "input": {"command": "pneumo --help"}}},
+                {"type": "text", "time": {"created": 22}, "text": "\n**Landed** `02`.\nMore"}
+              ]},
+              {"time": {"created": 10}, "content": [
+                {"type": "tool", "name": "edit", "state": {"status": "completed", "input": {"path": "/repo/src/a.ts"}}},
+                {"type": "tool", "name": "shell", "time": {"created": 10},
+                 "state": {"status": "completed", "input": {"command": "cd /repo && bun test src/a.test.ts"}}},
+                {"type": "tool", "name": "subagent", "time": {"created": 11},
+                 "state": {"status": "completed", "input": {"agent": "worker", "description": "02: Fixed codes"}}}
+              ]}
+            ]"#,
+        )
+        .unwrap();
+        let lines: Vec<(i64, String, bool)> = summarise(&messages, "s", "ops", "/repo/")
+            .into_iter()
+            .map(|a| (a.at, a.text, a.failed))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (22, "Landed 02.".to_string(), false),
+                (21, "$ pneumo --help".to_string(), true),
+                (11, "dispatch worker · 02: Fixed codes".to_string(), false),
+                (10, "$ bun test src/a.test.ts".to_string(), false),
+                (10, "edit src/a.ts".to_string(), false),
+            ]
         );
     }
 

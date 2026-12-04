@@ -5,8 +5,9 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderValue, Request, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -15,8 +16,8 @@ use pneumo_core::commands::{self, Error as CoreError, Project};
 use pneumo_core::model::Pressure;
 use pneumo_core::opencode::Client;
 use pneumo_core::view::{
-    ActionReply, AnswerRequest, ApproveRequest, EventView, InboxRequest, TicketRequest, dashboard,
-    subscribe,
+    ActionReply, AnswerRequest, ApproveRequest, EventView, InboxRequest, TicketDetail,
+    TicketRequest, dashboard, subscribe, ticket_detail,
 };
 use rust_embed::RustEmbed;
 use tokio_stream::StreamExt;
@@ -82,8 +83,34 @@ fn router(state: AppState) -> Router {
         .route("/api/retriage", post(retriage))
         .route("/api/resume", post(resume))
         .route("/api/events", get(events))
+        .route("/api/ticket/{number}", get(ticket))
         .fallback(static_or_proxy)
+        .layer(middleware::from_fn(local_host_only))
         .with_state(state)
+}
+
+/// Refuses requests whose `Host` isn't this machine's loopback, so a page on
+/// another site can't reach the view's commands through DNS rebinding.
+async fn local_host_only(request: Request<Body>, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    if matches!(name, "127.0.0.1" | "localhost" | "[::1]") {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::FORBIDDEN,
+            "pneumo view answers on localhost only",
+        )
+            .into_response()
+    }
+}
+
+async fn ticket(State(state): State<AppState>, Path(number): Path<u32>) -> ApiResult<TicketDetail> {
+    Ok(Json(ticket_detail(&state.project, &state.slug, number)?))
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult<pneumo_core::view::Dashboard> {
