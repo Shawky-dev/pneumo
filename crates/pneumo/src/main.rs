@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use pneumo_core::commands::{self, Project, Wake};
 use pneumo_core::feature::Feature;
 use pneumo_core::hook::{self, Decision, HookInput};
 use pneumo_core::opencode::Client;
+use pneumo_core::setup::{self, Outcome, Report};
 
 /// Pneumo: plan upstairs in Claude Code, implement on the floor in opencode.
 #[derive(Parser)]
@@ -21,6 +23,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install Pneumo's opencode agents and its Claude Code plugin, once per machine.
+    Install {
+        /// Where the plugin's marketplace lives: a GitHub owner/repo or a local checkout.
+        #[arg(long, default_value = "Shawky-dev/pneumo")]
+        plugin_from: String,
+    },
+    /// Set up this project: templates, config, ignore rules and verify allows.
+    Init,
+    /// Work on features.
+    Feature {
+        #[command(subcommand)]
+        command: FeatureCommand,
+    },
+    /// Start the planner in the feature's worktree.
+    Up,
     /// Show the feature's tickets, frontier and inbox.
     Status,
     /// Approve needs-triage tickets: all of them, or the numbers given.
@@ -57,6 +74,12 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum FeatureCommand {
+    /// Start a feature on branch pneumo/<name>, in its own worktree.
+    Start { name: String },
+}
+
+#[derive(Subcommand)]
 enum HookEvent {
     /// Reads PreToolUse input on stdin and prints a deny decision, or nothing.
     PreToolUse,
@@ -82,6 +105,29 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<(), commands::Error> {
     let cwd = std::env::current_dir().map_err(|e| commands::Error::Io(e.to_string()))?;
     let project = Project::discover(&cwd);
+    match cli.command {
+        Command::Install { plugin_from } => {
+            print_report(&setup::install(&setup::config_home())?);
+            setup::install_plugin(&plugin_from)?;
+            println!("plugin pneumo installed in Claude Code (from {plugin_from})");
+            return Ok(());
+        }
+        Command::Init => {
+            print_report(&setup::init(&project)?);
+            println!("commit these files before `pneumo feature start`");
+            return Ok(());
+        }
+        Command::Feature {
+            command: FeatureCommand::Start { name },
+        } => {
+            let path = setup::feature_start(&project, &name)?;
+            println!("feature {name} started at {}", path.display());
+            println!("run `pneumo up` to start planning");
+            return Ok(());
+        }
+        Command::Up => return up(&project, cli.feature.as_deref()),
+        _ => {}
+    }
     let slug = project.feature_slug(cli.feature.as_deref())?;
     match cli.command {
         Command::Status => {
@@ -99,7 +145,7 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
                 Ok(None) => println!("no floor tickets; the planner dispatches upstairs ones"),
                 Err(e) => eprintln!(
                     "pneumo: the tickets are approved, but the floor wasn't told: {e}\n\
-                     Run `pneumo resume` once opencode is reachable."
+                     Fix that, then run `pneumo resume`."
                 ),
             }
         }
@@ -140,8 +186,52 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             }
         },
         Command::Hook { .. } => unreachable!("handled before run"),
+        Command::Install { .. } | Command::Init | Command::Feature { .. } | Command::Up => {
+            unreachable!("handled above")
+        }
     }
     Ok(())
+}
+
+/// Replaces this process with the planner, in the feature's worktree: the
+/// named feature's, the checked-out one's, or the one in flight.
+fn up(project: &Project, feature: Option<&str>) -> Result<(), commands::Error> {
+    let in_flight = setup::in_flight(project)?;
+    let dir = match (feature, &in_flight) {
+        (Some(name), Some((slug, path))) if name == slug => path.clone(),
+        (Some(name), _) => {
+            return Err(commands::Error::Refused(format!(
+                "feature {name} has no worktree; run `pneumo feature start {name}`"
+            )));
+        }
+        (None, _) if project.feature_slug(None).is_ok() => project.root.clone(),
+        (None, Some((_, path))) => path.clone(),
+        (None, None) => {
+            return Err(commands::Error::Refused(
+                "no feature in flight; run `pneumo feature start <name>`".into(),
+            ));
+        }
+    };
+    let err = std::process::Command::new("claude")
+        .args(["--agent", "pneumo:planner"])
+        .current_dir(&dir)
+        .exec();
+    Err(commands::Error::Io(format!("claude: {err}")))
+}
+
+fn print_report(report: &Report) {
+    for (path, outcome) in &report.files {
+        let what = match outcome {
+            Outcome::Created => "created",
+            Outcome::Updated => "updated",
+            Outcome::Unchanged => "unchanged",
+            Outcome::Kept => "kept (yours differs)",
+        };
+        println!("  {what:<20} {}", path.display());
+    }
+    for warning in &report.warnings {
+        eprintln!("pneumo: warning: {warning}");
+    }
 }
 
 fn print_status(feature: &Feature) {

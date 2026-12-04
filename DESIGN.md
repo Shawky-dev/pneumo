@@ -193,6 +193,10 @@ One repo, one version number, three install targets:
 - **A Claude Code plugin** — `planner`, `implementer`, `scout`, the protocol skill, the hook (`pneumo hook pre-tool-use` on every tool call). Depends on the mattpocock-skills plugin. The skill's body *is* `PROTOCOL.md`, inlined so agents never need to read a file outside the project; a test keeps the two identical.
 - **opencode agents** — `ops`, `worker`, `worker-strong` — installed globally, with `PROTOCOL.md` copied to `~/.config/opencode/pneumo/`.
 
+`pneumo install` writes the opencode agents and `PROTOCOL.md` (compiled into the binary) and installs the plugin from this repo's marketplace (`.claude-plugin/marketplace.json`; `--plugin-from` takes a local checkout). It refuses to replace an opencode agent of the same name that isn't Pneumo's.
+
+`pneumo init` is safe to re-run: it keeps the project's own templates, conventions and config, and re-syncs the verify allows. `pneumo feature start <name>` puts the worktree at `.pneumo/local/worktrees/<name>` in the main checkout, and refuses while another feature is in flight or before `init`'s files are committed (the worktree checks out HEAD). `pneumo up` starts the planner there.
+
 Committed per project: `.pneumo/templates/` (copied by `pneumo init`), `.scratch/<feature>/` on feature branches, `GLOSSARY.md`, `docs/adr/`, `.pneumo/config.toml`, the workers' conventions file, generated permission files. Ignored: `.pneumo/local/` (session ids, event logs, forward markers) and worktrees.
 
 ## 15. Build order

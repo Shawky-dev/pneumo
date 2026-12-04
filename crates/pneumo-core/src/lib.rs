@@ -11,6 +11,7 @@ pub mod hook;
 pub mod model;
 pub mod opencode;
 pub mod policy;
+pub mod setup;
 pub mod shell;
 pub mod tracker;
 

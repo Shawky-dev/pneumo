@@ -1,0 +1,8 @@
+{
+  "name": "pneumo",
+  "owner": { "name": "shawky-dev" },
+  "metadata": { "description": "Pneumo: plan upstairs in Claude Code, implement on the floor in opencode." },
+  "plugins": [
+    { "name": "pneumo", "source": "./plugin", "description": "The planner, implementer and scout agents, the protocol skill and the hook." }
+  ]
+}

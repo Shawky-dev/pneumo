@@ -61,3 +61,64 @@ pub fn changed_files(root: &Path, commit: &str) -> Result<Vec<String>, Error> {
     )?;
     Ok(out.lines().map(str::to_string).collect())
 }
+
+/// Whether git ignores `path` (project-relative; it needn't exist).
+pub fn is_ignored(root: &Path, path: &str) -> bool {
+    git(root, &["check-ignore", "-q", "--no-index", path]).is_ok()
+}
+
+/// Whether `path` is committed at HEAD.
+pub fn in_head(root: &Path, path: &str) -> bool {
+    git(root, &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok()
+}
+
+pub fn branch_exists(root: &Path, branch: &str) -> bool {
+    git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// The checked-out branch, without `refs/heads/`; `None` when detached.
+    pub branch: Option<String>,
+}
+
+/// Every worktree of the repository, the main one first.
+pub fn worktrees(root: &Path) -> Result<Vec<Worktree>, Error> {
+    let out = git(root, &["worktree", "list", "--porcelain"])?;
+    Ok(out
+        .split("\n\n")
+        .filter_map(|block| {
+            let path = block.lines().find_map(|l| l.strip_prefix("worktree "))?;
+            let branch = block
+                .lines()
+                .find_map(|l| l.strip_prefix("branch refs/heads/"))
+                .map(str::to_string);
+            Some(Worktree {
+                path: PathBuf::from(path),
+                branch,
+            })
+        })
+        .collect())
+}
+
+/// Checks out `branch` at `path` in a new worktree, creating the branch from
+/// HEAD when it doesn't exist yet.
+pub fn add_worktree(root: &Path, path: &Path, branch: &str) -> Result<(), Error> {
+    let path = path.to_string_lossy();
+    if branch_exists(root, branch) {
+        git(root, &["worktree", "add", "-q", &path, branch])
+    } else {
+        git(root, &["worktree", "add", "-q", "-b", branch, &path])
+    }
+    .map(drop)
+}

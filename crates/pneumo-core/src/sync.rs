@@ -57,3 +57,15 @@ fn protocol_skill_inlines_protocol_md() {
         "plugin/skills/protocol/SKILL.md: its body must be PROTOCOL.md, verbatim"
     );
 }
+
+#[test]
+fn plugin_marketplace_and_crates_share_one_version() {
+    let plugin: serde_json::Value =
+        serde_json::from_str(&repo_file("plugin/.claude-plugin/plugin.json")).unwrap();
+    assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"));
+    let marketplace: serde_json::Value =
+        serde_json::from_str(&repo_file(".claude-plugin/marketplace.json")).unwrap();
+    assert_eq!(marketplace["name"], "pneumo");
+    assert_eq!(marketplace["plugins"][0]["name"], plugin["name"]);
+    assert_eq!(marketplace["plugins"][0]["source"], "./plugin");
+}
