@@ -2,7 +2,7 @@
 
 *A two-manager coding workflow. Named after the pneumatic tubes offices used to shoot written memos between floors: the two managers never talk directly, they send documents, and you can watch each one travel.*
 
-**Status:** design settled (grilling session, 2026-12-03). Build step 1 in progress.
+**Status:** design settled (grilling session, 2026-12-03). Step 4's first end-to-end sandbox run is accepted; fixes are on `step-4`. Step 5, the view, is next.
 This document records intent and decisions, for humans. `PROTOCOL.md` is the rulebook the agents follow; where the two disagree, fix one of them.
 
 ---
@@ -40,7 +40,10 @@ Verified 2026-12-03 (Claude Code 2.1.312, opencode 2.4.2):
 - A project opencode agent with the same name as a global one is **merged**: scalar fields replace, permission rules append. A project agent file with no body replaces the prompt with an empty one; a permissions-only entry under `agents` in `.opencode/opencode.json` keeps it. Within one project, `opencode.json` rules come before the agent file's.
 - The shared server reads a project's config when it first sees the directory (its agents answer 404 for a moment meanwhile) and picks up config edits within a second. It keeps every directory it has loaded; one that's been deleted makes `location.reload` fail for every project until it's evicted.
 - A feature worktree nested below its main checkout resolves both project config files, so the generated verify allow appears twice. Pneumo ignores consecutive duplicate rules when checking resolved permissions; repetition is a no-op under last-match-wins (verified in step 4, 2026-12-04).
-- Go meters every paid model against one shared dollar allowance, so token price matters. Each response reports its real cost.
+- Go meters every paid model against one shared dollar allowance, so token price matters. The catalog lists token prices, but the sandbox's session and message cost fields were zero despite nonzero token usage; a reliable real-spend source remains open (§16).
+- opencode resolves `edit`/`write` resources project-relative in a feature worktree: workers wrote source paths and ops wrote tracker paths successfully (step 4).
+- The `subagent` tool accepts `model`, and the sandbox's worker sessions ran exactly the model ops passed (step 4).
+- The sandbox's opencode skill catalog has no `tdd` skill, so floor workers used the acceptance-criteria-plus-`verify` fallback (step 4).
 - `-contributor` and free Go models train on prompts.
 
 ## 4. Format foundation: Matt Pocock's skills
@@ -216,10 +219,9 @@ Verified in step 2 (Claude Code 2.1.312): a session started with `--agent pneumo
 
 Still open:
 
-- Whether opencode resolves `edit` resources project-relative (`.scratch/*/reports/*`) or absolute.
-- Whether opencode 2.4.2 can load his `tdd` skill for floor workers, and from which folder.
-- Whether opencode's `{file:...}` prompt include works (else the installer copies `PROTOCOL.md`).
-- `scout` and `implementer` actually run on their configured models.
+- `scout` and `implementer` actually run on their configured models; the first sandbox routed every ticket to the floor.
+- `worker-strong` in a real budget-exhaustion retry; the first sandbox needed no retry.
+- A reliable source for real Go spend. Session and message costs were zero despite token usage, and the model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.
 - **You:** "Allow paid endpoints that train on request data" is off in the opencode Go Console.
 
