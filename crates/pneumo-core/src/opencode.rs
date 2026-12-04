@@ -4,6 +4,7 @@
 //! opencode upgrade that moves them fails a test instead of the floor.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine;
 use serde::de::DeserializeOwned;
@@ -40,6 +41,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("POST", "/api/session/{sessionID}/interrupt"),
     ("GET", "/api/session/active"),
     ("GET", "/api/agent/{agentID}"),
+    ("DELETE", "/api/debug/location"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,15 +196,38 @@ impl Client {
     }
 
     /// `name` as opencode resolves it in `directory`, or `None` when no such
-    /// agent exists there.
+    /// agent exists there. A directory the server hasn't loaded yet answers
+    /// 404 for a moment while it loads, so a 404 is retried for a few seconds
+    /// before it counts.
     pub fn agent(&self, name: &str, directory: &Path) -> Result<Option<AgentInfo>, Error> {
         let directory = directory.to_string_lossy();
         let path = format!("/api/agent/{name}");
-        match self.get(&path, &[("location[directory]", &directory)]) {
-            Ok(agent) => Ok(Some(agent)),
-            Err(Error::NotFound { .. }) => Ok(None),
-            Err(e) => Err(e),
+        for _ in 0..12 {
+            match self.get(&path, &[("location[directory]", &directory)]) {
+                Ok(agent) => return Ok(Some(agent)),
+                Err(Error::NotFound { .. }) => std::thread::sleep(Duration::from_millis(250)),
+                Err(e) => return Err(e),
+            }
         }
+        Ok(None)
+    }
+
+    /// Drops what the server loaded for `directory`. Call it before deleting
+    /// the directory: the server keeps every location it has loaded, and one
+    /// whose directory is gone makes its config reload fail for every project.
+    pub fn forget(&self, directory: &Path) -> Result<(), Error> {
+        let path = "/api/debug/location";
+        self.http
+            .delete(format!("{}{path}", self.base))
+            .header("Authorization", &self.auth)
+            .query("location[directory]", directory.to_string_lossy())
+            .call()
+            .map_err(|e| Error::Http {
+                method: "DELETE",
+                path: path.to_string(),
+                message: e.to_string(),
+            })
+            .map(drop)
     }
 
     pub fn interrupt(&self, session: &str) -> Result<(), Error> {

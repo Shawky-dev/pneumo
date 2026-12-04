@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::config::ProjectConfig;
 use crate::feature::{self, Feature, InboxItem};
 use crate::model::{InboxStatus, Route, Status};
-use crate::opencode::{self, Client, NewSession, SessionInfo};
+use crate::opencode::{self, Client, NewSession, PermissionRule, SessionInfo};
+use crate::policy::{self, Action, Effect, Role};
 use crate::{git, glob, tracker};
 
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +138,69 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
     Ok(chosen.iter().map(|t| t.number).collect())
 }
 
+/// Checks that opencode runs each floor agent here under exactly Pneumo's
+/// rules. A project's `.opencode/` can append permission rules to a global
+/// agent, and the last matching rule wins, so the rules that count are the
+/// ones opencode resolves for this directory, not the files Pneumo installed.
+pub fn check_floor_agents(project: &Project, client: &Client) -> Result<(), Error> {
+    let verify = ProjectConfig::load(&project.root)
+        .map_err(|e| Error::Io(e.to_string()))?
+        .verify_commands;
+    for role in [Role::Ops, Role::Worker, Role::WorkerStrong] {
+        let name = role
+            .opencode_agent()
+            .expect("floor roles are opencode agents");
+        let Some(agent) = client.agent(name, &project.root)? else {
+            return refused(format!(
+                "opencode has no `{name}` agent for this project; run `pneumo install`"
+            ));
+        };
+        let extras = if role == Role::Ops {
+            verify.as_slice()
+        } else {
+            &[]
+        };
+        let expected: Vec<PermissionRule> = policy::rules(role)
+            .into_iter()
+            .map(|rule| (rule.action, rule.resource, rule.effect))
+            .chain(
+                extras
+                    .iter()
+                    .map(|cmd| (Action::Shell, cmd.clone(), Effect::Allow)),
+            )
+            .map(|(action, resource, effect)| PermissionRule {
+                action: action.as_str().into(),
+                resource,
+                effect: effect.as_str().into(),
+            })
+            .collect();
+        let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
+        let actual: Vec<&PermissionRule> = agent
+            .permissions
+            .iter()
+            .filter(|rule| governed.contains(&rule.action.as_str()))
+            .collect();
+        let show = |rule: Option<&PermissionRule>| {
+            rule.map_or("nothing".into(), |r| {
+                format!("`{} {} {}`", r.action, r.resource, r.effect)
+            })
+        };
+        if let Some(i) = (0..expected.len().max(actual.len()))
+            .find(|&i| expected.get(i) != actual.get(i).copied())
+        {
+            return refused(format!(
+                "opencode's `{name}` agent here doesn't run under Pneumo's rules: rule {} is {}, \
+                 expected {}. Permissions for Pneumo's agents come only from `pneumo install` and \
+                 the verify commands in .pneumo/config.toml.",
+                i + 1,
+                show(actual.get(i).copied()),
+                show(expected.get(i)),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Tells the floor that `approved` tickets are ready: a HANDOFF to a new ops
 /// session the first time, a follow-up to the same session after that.
 /// Upstairs tickets stay with the planner. Returns the ops session id, or
@@ -156,6 +221,7 @@ pub fn handoff(
     if floor.is_empty() {
         return Ok(None);
     }
+    check_floor_agents(project, client)?;
     let floor = floor.join(", ");
     match project.ops_session(slug) {
         Some(session) => {
@@ -182,6 +248,7 @@ pub fn handoff(
 /// The tracker on disk is the whole hand-over: claimed tickets show what the
 /// last session was doing.
 pub fn resume(project: &Project, slug: &str, client: &Client) -> Result<String, Error> {
+    check_floor_agents(project, client)?;
     if let Some(previous) = project.ops_session(slug)
         && client.active()?.contains(&previous)
     {
@@ -221,6 +288,7 @@ pub fn answer(
             "{slug} has no ops session; run `pneumo resume` to start one"
         ));
     };
+    check_floor_agents(project, client)?;
     let _lock = tracker::Lock::acquire(&project.root)?;
     let feature = project.feature(slug)?;
     let item = inbox_item(&feature, inbox)?;
@@ -583,6 +651,40 @@ mod tests {
             .to_string();
         assert!(err.contains("src/billing/invoice.rs"), "{err}");
         assert_eq!(r.status(1), Status::Claimed);
+    }
+
+    /// opencode resolves the repo's agent files as Pneumo's rules, and a
+    /// project rule appended to ops is caught. Talks to the real server:
+    /// `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_floor_agents_must_carry_exactly_the_policy_rules() {
+        let r = Repo::new();
+        let agents = r.dir.path().join(".opencode/agents");
+        fs::create_dir_all(&agents).unwrap();
+        for name in ["ops", "worker", "worker-strong"] {
+            let source = format!(
+                "{}/../../opencode/agents/{name}.md",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            fs::copy(source, agents.join(format!("{name}.md"))).unwrap();
+        }
+        let client = Client::connect().unwrap();
+        let installed = check_floor_agents(&r.project, &client);
+
+        fs::write(
+            r.dir.path().join(".opencode/opencode.json"),
+            r#"{ "agents": { "ops": { "permissions": [ {"action": "shell", "resource": "*", "effect": "allow"} ] } } }"#,
+        )
+        .unwrap();
+        // opencode watches its config files; give it a moment to notice.
+        thread::sleep(Duration::from_secs(2));
+        let overridden = check_floor_agents(&r.project, &client);
+        client.forget(r.dir.path()).unwrap();
+
+        installed.unwrap();
+        let err = overridden.unwrap_err().to_string();
+        assert!(err.contains("`shell * allow`"), "{err}");
     }
 
     #[test]

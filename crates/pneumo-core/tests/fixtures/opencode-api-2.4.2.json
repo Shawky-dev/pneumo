@@ -82,6 +82,14 @@
     "location"
    ],
    "body": null
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/debug/location",
+   "query": [
+    "location"
+   ],
+   "body": null
   }
  ],
  "Session.Info": {

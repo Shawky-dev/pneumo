@@ -35,9 +35,10 @@ Verified 2026-12-03 (Claude Code 2.1.312, opencode 2.4.2):
 - Claude Code subagents start with **fresh context**. Only a fork inherits the conversation, and a fork always runs on the parent's model.
 - Claude Code **deny rules apply to subagents too**, and allow can't override deny. Per-agent write scoping needs a PreToolUse hook.
 - Claude Code subagent `model:` has open reports of being ignored, including for plugin agents. Verify, don't trust.
-- opencode 2.4.2 uses the V2 config: `agents`, ordered `permissions` arrays of `{action, resource, effect}`, last match wins, `*` matches `/`. Top-level `policies` can only deny.
+- opencode 2.4.2 uses the V2 config: `agents`, ordered `permissions` arrays of `{action, resource, effect}`, last match wins, `*` matches `/`. Top-level `policies` can only deny, apply to every agent, and cover only `provider`, `tool`, `skill`, `plugin`, `mcp`, `integration` and `websearch` use: no `edit` or `shell`.
 - opencode subagents run in the background, in parallel, on their own model, start fresh, are navigable and interruptible in the TUI, and accept follow-ups from their parent. Nesting depth defaults to 1. The `subagent` tool has no worktree option: children run in the parent's directory.
-- A project opencode agent with the same name as a global one is **merged**: scalar fields replace, permission rules append.
+- A project opencode agent with the same name as a global one is **merged**: scalar fields replace, permission rules append. A project agent file with no body replaces the prompt with an empty one; a permissions-only entry under `agents` in `.opencode/opencode.json` keeps it. Within one project, `opencode.json` rules come before the agent file's.
+- The shared server reads a project's config when it first sees the directory (its agents answer 404 for a moment meanwhile) and picks up config edits within a second. It keeps every directory it has loaded; one that's been deleted makes `location.reload` fail for every project until it's evicted.
 - Go meters every paid model against one shared dollar allowance, so token price matters. Each response reports its real cost.
 - `-contributor` and free Go models train on prompts.
 
@@ -98,14 +99,15 @@ The spec's frontmatter carries `mode`, `pressure`, the feature-wide `verificatio
 | `.opencode/`, `.claude/`, `.pneumo/` | You and `pneumo` only |
 
 - **Shell access counts as edit access.** Managers get an allowlisted shell: read-only commands, `git`, the project's verify commands, and the `pneumo` commands their role uses.
-- **Project overrides may change a model or a prompt, never permissions.** Managers' denies live where a project can't reach them: opencode's deny-only `policies`, and the Claude-side hook.
-- **One policy module in the core is the source of truth.** It *is* the Claude-side hook (`pneumo hook pre-tool-use`) and it *generates* opencode's permission rules and `policies` at `pneumo init`, including allow rules for the verify commands listed in `.pneumo/config.toml`.
+- **Project overrides may change a model or a prompt, never permissions.** opencode can't hold this line itself: a project's `.opencode/` can append rules to any agent, and the last match wins. So before `pneumo` sends the floor anything (handoff, answer, resume), it reads the rules opencode resolves for `ops`, `worker` and `worker-strong` in the project and refuses unless they are exactly the policy module's, plus the verify-command allows for ops. Upstairs, the hook holds the line.
+- **One policy module in the core is the source of truth.** It *is* the Claude-side hook (`pneumo hook pre-tool-use`) and it *generates* opencode's permission rules: the global agent files (`pneumo install`) and, at `pneumo init`, allow rules for the verify commands in `.pneumo/config.toml`, written to `.opencode/opencode.json`.
 - **Pneumo mode is opt-in per session.** The hook enforces only when the session's agent is `pneumo:planner` (`claude --agent pneumo:planner`, or `pneumo up`).
 
 ## 8. The frontier and the floor
 
 - **The frontier** is every ticket that is `ready-for-agent`, unblocked, unclaimed, and whose `touches` don't overlap any claimed ticket's. `pneumo claim` refuses anything else, for either manager. Overlapping tickets simply wait, or the planner orders them with Blocked by.
-- **`pneumo resolve` checks the commit against `touches`.** Anything outside goes to the inbox as Tier 1.
+- **`pneumo resolve` checks the commit against `touches`.** It must change files in `touches` and nothing outside them except the feature's own `.scratch/`, so a report and status lines may ride along. Anything else goes to the inbox as Tier 1.
+- **The feature comes from the branch.** Commands act on the feature named by the checked-out `pneumo/<feature>` branch, or `--feature`. Every tracker write takes one lock (`.pneumo/local/tracker.lock`), so two claims can't both win. `.pneumo/local/` is machine-local and git-ignored.
 - **Routing is per ticket.** `floor` tickets go to ops; `upstairs` tickets go to implementers the planner dispatches. Both claim through `pneumo`, so the overlap rule covers both sides.
 - **One ops session per feature.** HANDOFF the first time, "more tickets ready" after each later approval. Session ids are machine-local. If ops degrades or dies, `pneumo resume` starts a fresh session from the files.
 - **A fresh worker session per ticket**, at most 3 at once across the feature. Keeps context short (DeepSeek Flash degrades past ~100K tokens).
@@ -130,7 +132,8 @@ Managers talk rarely and in writing; **files carry substance, messages are signa
 - **Approval.** `pneumo approve <feature> [tickets]` (CLI or UI) moves `needs-triage` tickets to `ready-for-agent` and sends HANDOFF. The planner tells `/to-tickets` to use `needs-triage`, so nothing reaches the floor without you.
 - **The inbox.** Ops writes an inbox item with a suggested tier and a recommendation, calls `pneumo ask` (ticket → `needs-info`), and keeps working the rest of the frontier. You **answer** (`pneumo answer`: your reply goes to ops, which logs it verbatim in the ticket's report) or **forward** (`pneumo forward`: wakes the planner). The tier label is a suggestion; you're the router.
 - **Amendments.** The planner appends to the spec's Amendments, edits or adds tickets, and calls `pneumo retriage` on changed ones, which puts them back to `needs-triage` for your approval.
-- **Waking the planner.** After approval the planner runs `pneumo wait <feature>` in the background. It exits — waking the planner — when the floor's frontier is empty or you forward an inbox item. No daemon.
+- **Waking the planner.** After approval the planner runs `pneumo wait` in the background. It exits — waking the planner — when you forward an inbox item, or when no floor ticket is `ready-for-agent` or `claimed`. No daemon.
+- **Approval is yours.** The hook lets the planner run `pneumo approve` only when the spec says `mode: yolo`.
 - **Review.** The planner re-runs `verification`, reads the per-ticket reports (attestations as a checklist, not evidence), and runs `/code-review` against the feature's merge-base, so subagents do the diff reading. Findings become new tickets through the normal gate. Then it writes the verdict.
 - **Yolo mode** (`mode: yolo` in the spec): the planner may approve, and inbox items go straight to the planner. Every permission boundary stays. Reports list each decision the planner made on your behalf. Refused at `low` pressure.
 
@@ -178,7 +181,7 @@ Rust. A Cargo workspace:
 - **`pneumo-web`** — `axum`; HTTP routes and SSE mapping one-to-one onto the core. No logic.
 - **`pneumo`** — the `clap` binary. `pneumo view` starts the web server; every other subcommand calls the core directly.
 
-Rules: **every user action is a core command first** (if it isn't reachable from the CLI, it doesn't exist); **the core is a library, not a daemon**; **one boundary module talks to opencode** over HTTP (`reqwest`, auth from `~/.config/opencode/service.json`, ~8 hand-written endpoints, tested against a recorded `/openapi.json`).
+Rules: **every user action is a core command first** (if it isn't reachable from the CLI, it doesn't exist); **the core is a library, not a daemon**; **one boundary module talks to opencode** over HTTP (`ureq`, Basic auth from `$XDG_STATE_HOME/opencode/service.json`, a handful of hand-written endpoints, each checked against a recorded copy of the installed version's API).
 
 **The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies to Vite. A future TUI (`ratatui`) is one more crate.
 
@@ -208,7 +211,6 @@ Verified in step 2 (Claude Code 2.1.312): a session started with `--agent pneumo
 
 Still open:
 
-- Whether opencode `policies` can target a single agent.
 - Whether opencode resolves `edit` resources project-relative (`.scratch/*/reports/*`) or absolute.
 - Whether opencode 2.4.2 can load his `tdd` skill for floor workers, and from which folder.
 - Whether opencode's `{file:...}` prompt include works (else the installer copies `PROTOCOL.md`).
