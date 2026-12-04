@@ -179,18 +179,12 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
 /// last match wins.
 fn governed_permissions(permissions: &[PermissionRule]) -> Vec<&PermissionRule> {
     let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
-    let mut seen = std::collections::HashSet::new();
-    permissions
+    let mut rules: Vec<&PermissionRule> = permissions
         .iter()
         .filter(|rule| governed.contains(&rule.action.as_str()))
-        .filter(|rule| {
-            seen.insert((
-                rule.action.as_str(),
-                rule.resource.as_str(),
-                rule.effect.as_str(),
-            ))
-        })
-        .collect()
+        .collect();
+    rules.dedup();
+    rules
 }
 
 /// Checks that opencode runs each floor agent here under exactly Pneumo's
@@ -875,13 +869,30 @@ mod tests {
             resource: "bun test *".into(),
             effect: "allow".into(),
         };
-        let deny = PermissionRule {
-            effect: "deny".into(),
-            ..allow.clone()
-        };
-        let permissions = vec![allow.clone(), deny.clone(), allow.clone()];
+        let permissions = vec![allow.clone(), allow.clone()];
 
-        assert_eq!(governed_permissions(&permissions), [&allow, &deny]);
+        assert_eq!(governed_permissions(&permissions), [&allow]);
+    }
+
+    #[test]
+    fn a_repeat_after_another_rule_still_counts() {
+        // Under last-match-wins the trailing allow reopens `git commit`.
+        let allow_all = PermissionRule {
+            action: "shell".into(),
+            resource: "*".into(),
+            effect: "allow".into(),
+        };
+        let deny_commit = PermissionRule {
+            action: "shell".into(),
+            resource: "git commit *".into(),
+            effect: "deny".into(),
+        };
+        let permissions = vec![allow_all.clone(), deny_commit.clone(), allow_all.clone()];
+
+        assert_eq!(
+            governed_permissions(&permissions),
+            [&allow_all, &deny_commit, &allow_all]
+        );
     }
 
     /// The installed agents carry Pneumo's rules, and a project rule appended
