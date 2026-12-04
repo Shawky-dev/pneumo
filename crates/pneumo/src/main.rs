@@ -6,6 +6,7 @@ use clap::{Parser, Subcommand};
 use pneumo_core::commands::{self, Project, Wake};
 use pneumo_core::feature::Feature;
 use pneumo_core::hook::{self, Decision, HookInput};
+use pneumo_core::opencode::Client;
 
 /// Pneumo: plan upstairs in Claude Code, implement on the floor in opencode.
 #[derive(Parser)]
@@ -34,8 +35,12 @@ enum Command {
     },
     /// Mark a claimed ticket needs-info after writing its inbox item.
     Ask { ticket: u32, inbox: String },
+    /// Answer an open inbox item; the answer goes to ops.
+    Answer { inbox: String, text: String },
     /// Send an inbox item to the planner.
     Forward { inbox: String },
+    /// Start a fresh ops session on the feature from the tracker on disk.
+    Resume,
     /// Send a ticket back to needs-triage after an amendment.
     Retriage { ticket: u32 },
     /// Block until the human forwards an inbox item or the floor goes idle.
@@ -79,10 +84,24 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
     let project = Project::discover(&cwd);
     let slug = project.feature_slug(cli.feature.as_deref())?;
     match cli.command {
-        Command::Status => print_status(&project.feature(&slug)?),
+        Command::Status => {
+            print_status(&project.feature(&slug)?);
+            print_floor(&project, &slug);
+        }
         Command::Approve { tickets } => {
             let approved = commands::approve(&project, &slug, &tickets)?;
             println!("approved {}", numbers(&approved));
+            let handed = Client::connect()
+                .map_err(commands::Error::from)
+                .and_then(|client| commands::handoff(&project, &slug, &approved, &client));
+            match handed {
+                Ok(Some(session)) => println!("handed to ops ({session})"),
+                Ok(None) => println!("no floor tickets; the planner dispatches upstairs ones"),
+                Err(e) => eprintln!(
+                    "pneumo: the tickets are approved, but the floor wasn't told: {e}\n\
+                     Run `pneumo resume` once opencode is reachable."
+                ),
+            }
         }
         Command::Claim { ticket } => {
             commands::claim(&project, &slug, ticket)?;
@@ -95,6 +114,14 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         Command::Ask { ticket, inbox } => {
             commands::ask(&project, &slug, ticket, &inbox)?;
             println!("{ticket:02} needs info (inbox {inbox})");
+        }
+        Command::Answer { inbox, text } => {
+            commands::answer(&project, &slug, &inbox, &text, &Client::connect()?)?;
+            println!("answered inbox {inbox}");
+        }
+        Command::Resume => {
+            let session = commands::resume(&project, &slug, &Client::connect()?)?;
+            println!("ops resumed ({session})");
         }
         Command::Forward { inbox } => {
             commands::forward(&project, &slug, &inbox)?;
@@ -146,6 +173,38 @@ fn print_status(feature: &Feature) {
             "inbox {id}: ticket {}, {}, tier {}, {}",
             item.meta.ticket, item.meta.kind, item.meta.suggested_tier, item.meta.status
         );
+    }
+}
+
+/// The floor's sessions and cost, when opencode is reachable.
+fn print_floor(project: &Project, slug: &str) {
+    let floor = Client::connect()
+        .map_err(commands::Error::from)
+        .and_then(|client| commands::floor(project, slug, &client));
+    match floor {
+        Ok(Some(floor)) => {
+            let state = |id: &str| {
+                if floor.active.iter().any(|a| a == id) {
+                    "busy"
+                } else {
+                    "idle"
+                }
+            };
+            println!(
+                "floor: ops {} {}, {} worker sessions ({} busy), ${:.2} so far",
+                floor.ops.id,
+                state(&floor.ops.id),
+                floor.workers.len(),
+                floor
+                    .workers
+                    .iter()
+                    .filter(|w| state(&w.id) == "busy")
+                    .count(),
+                floor.cost()
+            );
+        }
+        Ok(None) => println!("floor: not handed off yet"),
+        Err(e) => println!("floor: unknown ({e})"),
     }
 }
 

@@ -1,0 +1,107 @@
+{
+ "opencode": "2.4.2",
+ "endpoints": [
+  {
+   "method": "POST",
+   "path": "/api/session",
+   "query": [],
+   "body": {
+    "properties": [
+     "agent",
+     "id",
+     "location",
+     "metadata",
+     "model",
+     "parentID",
+     "permissions",
+     "title"
+    ],
+    "required": []
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/api/session",
+   "query": [
+    "archived",
+    "cursor",
+    "directory",
+    "limit",
+    "order",
+    "parentID",
+    "project",
+    "search",
+    "subpath"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/api/session/{sessionID}",
+   "query": [],
+   "body": null
+  },
+  {
+   "method": "POST",
+   "path": "/api/session/{sessionID}/prompt",
+   "query": [],
+   "body": {
+    "properties": [
+     "agents",
+     "delivery",
+     "files",
+     "id",
+     "metadata",
+     "resume",
+     "skills",
+     "text"
+    ],
+    "required": [
+     "text"
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/session/{sessionID}/interrupt",
+   "query": [
+    "resume"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
+   "path": "/api/session/active",
+   "query": [],
+   "body": null
+  }
+ ],
+ "Session.Info": {
+  "properties": [
+   "agent",
+   "cost",
+   "fork",
+   "id",
+   "location",
+   "metadata",
+   "model",
+   "outcome",
+   "parentID",
+   "permissions",
+   "projectID",
+   "revert",
+   "subpath",
+   "time",
+   "title",
+   "tokens"
+  ],
+  "required": [
+   "cost",
+   "id",
+   "location",
+   "projectID",
+   "time",
+   "tokens"
+  ]
+ }
+}

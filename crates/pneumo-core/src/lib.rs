@@ -9,6 +9,7 @@ pub mod git;
 pub mod glob;
 pub mod hook;
 pub mod model;
+pub mod opencode;
 pub mod policy;
 pub mod shell;
 pub mod tracker;

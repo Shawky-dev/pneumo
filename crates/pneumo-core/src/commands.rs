@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crate::feature::{self, Feature, InboxItem};
 use crate::model::{InboxStatus, Route, Status};
+use crate::opencode::{self, Client, NewSession, SessionInfo};
 use crate::{git, glob, tracker};
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +20,8 @@ pub enum Error {
     Tracker(#[from] tracker::Error),
     #[error(transparent)]
     Git(#[from] git::Error),
+    #[error(transparent)]
+    Opencode(#[from] opencode::Error),
     #[error("{0}")]
     Io(String),
     /// The command was understood and refused; the message says why and what to do.
@@ -59,6 +62,35 @@ impl Project {
 
     pub fn feature(&self, slug: &str) -> Result<Feature, Error> {
         Ok(Feature::load(&self.root, slug)?)
+    }
+
+    /// The ops session working this feature, recorded machine-locally.
+    pub fn ops_session(&self, slug: &str) -> Option<String> {
+        fs::read_to_string(self.ops_record(slug))
+            .ok()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+    }
+
+    fn set_ops_session(&self, slug: &str, id: &str) -> Result<(), Error> {
+        let path = self.ops_record(slug);
+        let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
+        fs::create_dir_all(path.parent().unwrap_or(&self.root)).map_err(io)?;
+        fs::write(&path, id).map_err(io)
+    }
+
+    fn ops_record(&self, slug: &str) -> PathBuf {
+        self.root
+            .join(".pneumo")
+            .join("local")
+            .join("ops")
+            .join(slug)
+    }
+
+    /// The workers' conventions file, when the project has one.
+    pub fn conventions(&self) -> Option<PathBuf> {
+        let path = PathBuf::from(".pneumo").join("conventions.md");
+        self.root.join(&path).exists().then_some(path)
     }
 
     fn forward_markers(&self, slug: &str) -> PathBuf {
@@ -102,6 +134,144 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
         tracker::set_ticket_status(&t.path, Status::ReadyForAgent)?;
     }
     Ok(chosen.iter().map(|t| t.number).collect())
+}
+
+/// Tells the floor that `approved` tickets are ready: a HANDOFF to a new ops
+/// session the first time, a follow-up to the same session after that.
+/// Upstairs tickets stay with the planner. Returns the ops session id, or
+/// `None` when no floor ticket was approved.
+pub fn handoff(
+    project: &Project,
+    slug: &str,
+    approved: &[u32],
+    client: &Client,
+) -> Result<Option<String>, Error> {
+    let feature = project.feature(slug)?;
+    let floor: Vec<String> = approved
+        .iter()
+        .filter_map(|&n| feature.ticket(n))
+        .filter(|t| t.meta.route == Route::Floor)
+        .map(|t| format!("{:02} ({})", t.number, t.meta.tier))
+        .collect();
+    if floor.is_empty() {
+        return Ok(None);
+    }
+    let floor = floor.join(", ");
+    match project.ops_session(slug) {
+        Some(session) => {
+            let text = format!(
+                "MORE TICKETS READY for feature `{slug}`: {floor}. Add them to the frontier you're working."
+            );
+            client.prompt(&session, &text)?;
+            Ok(Some(session))
+        }
+        None => {
+            let mut text = format!(
+                "HANDOFF: feature `{slug}`.\nSpec: .scratch/{slug}/spec.md\nReady floor tickets: {floor}\n"
+            );
+            if let Some(conventions) = project.conventions() {
+                text.push_str(&format!("Conventions: {}\n", conventions.display()));
+            }
+            text.push_str("Work the frontier as your steps describe.");
+            start_ops(project, slug, client, &text).map(Some)
+        }
+    }
+}
+
+/// Starts a fresh ops session on the feature, replacing any previous one.
+/// The tracker on disk is the whole hand-over: claimed tickets show what the
+/// last session was doing.
+pub fn resume(project: &Project, slug: &str, client: &Client) -> Result<String, Error> {
+    if let Some(previous) = project.ops_session(slug)
+        && client.active()?.contains(&previous)
+    {
+        client.interrupt(&previous)?;
+    }
+    let text = format!(
+        "RESUME: feature `{slug}`. A previous ops session stopped part-way. Read .scratch/{slug}/: \
+         claimed tickets are yours to finish (their commits and reports show how far they got), \
+         then work the frontier as your steps describe."
+    );
+    start_ops(project, slug, client, &text)
+}
+
+fn start_ops(project: &Project, slug: &str, client: &Client, text: &str) -> Result<String, Error> {
+    let session = client.create_session(&NewSession {
+        agent: "ops",
+        model: None,
+        directory: &project.root,
+        title: format!("pneumo: {slug}"),
+    })?;
+    project.set_ops_session(slug, &session.id)?;
+    client.prompt(&session.id, text)?;
+    Ok(session.id)
+}
+
+/// Answers an open inbox item: the answer goes to ops, which logs it in the
+/// ticket's report and resumes the ticket.
+pub fn answer(
+    project: &Project,
+    slug: &str,
+    inbox: &str,
+    text: &str,
+    client: &Client,
+) -> Result<(), Error> {
+    let Some(session) = project.ops_session(slug) else {
+        return refused(format!(
+            "{slug} has no ops session; run `pneumo resume` to start one"
+        ));
+    };
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    let item = inbox_item(&feature, inbox)?;
+    if item.meta.status != InboxStatus::Open {
+        return refused(format!("inbox {inbox} is {}, not open", item.meta.status));
+    }
+    let number = ticket_number(&item.meta.ticket)
+        .ok_or_else(|| Error::Refused(format!("inbox {inbox} names no ticket")))?;
+    let message = format!(
+        "INBOX {inbox} ANSWERED (ticket {number:02}): {text}\n\
+         Log this answer verbatim under Clarifications in ticket {number:02}'s report, then resume ticket {number:02}."
+    );
+    client.prompt(&session, &message)?;
+    tracker::set_inbox_status(&item.path, InboxStatus::Answered)?;
+    let still_open = feature.inbox.iter().any(|other| {
+        other.path != item.path
+            && other.meta.status == InboxStatus::Open
+            && ticket_number(&other.meta.ticket) == Some(number)
+    });
+    let t = ticket(&feature, number)?;
+    if t.status == Status::NeedsInfo && !still_open {
+        tracker::set_ticket_status(&t.path, Status::Claimed)?;
+    }
+    Ok(())
+}
+
+/// The floor as opencode sees it: the ops session and the workers it started.
+#[derive(Debug, Clone)]
+pub struct Floor {
+    pub ops: SessionInfo,
+    pub workers: Vec<SessionInfo>,
+    /// Ids of the sessions running right now.
+    pub active: Vec<String>,
+}
+
+impl Floor {
+    pub fn cost(&self) -> f64 {
+        self.ops.cost + self.workers.iter().map(|w| w.cost).sum::<f64>()
+    }
+}
+
+/// The floor for `slug`, or `None` before its first handoff.
+pub fn floor(project: &Project, slug: &str, client: &Client) -> Result<Option<Floor>, Error> {
+    let Some(session) = project.ops_session(slug) else {
+        return Ok(None);
+    };
+    Ok(Some(Floor {
+        ops: client.session(&session)?,
+        workers: client.children(&session)?,
+        active: client.active()?,
+    }))
 }
 
 /// Claims a ticket on the frontier.
