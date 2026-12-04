@@ -553,12 +553,29 @@ pub fn retriage(project: &Project, slug: &str, number: u32) -> Result<(), Error>
 pub enum Wake {
     /// The human forwarded these inbox items.
     Forwarded(Vec<String>),
-    /// No floor ticket is ready or claimed: everything is resolved, waiting
-    /// on the human, or not yet approved.
+    /// Floor work has started and no floor ticket is ready or claimed:
+    /// everything is resolved or waiting on the human.
     FloorIdle,
 }
 
-/// Blocks until the human forwards an inbox item or the floor goes idle.
+/// The floor is idle once work has started and no floor ticket is active.
+/// Waiting for the first approval is not an idle floor: the planner starts its
+/// waiter before asking the human to approve.
+fn floor_idle(feature: &Feature) -> bool {
+    let floor: Vec<&feature::Ticket> = feature
+        .tickets
+        .iter()
+        .filter(|t| t.meta.route == Route::Floor)
+        .collect();
+    floor.is_empty()
+        || (floor.iter().any(|t| t.status != Status::NeedsTriage)
+            && !floor
+                .iter()
+                .any(|t| matches!(t.status, Status::ReadyForAgent | Status::Claimed)))
+}
+
+/// Blocks until the human forwards an inbox item or the floor goes idle after
+/// work starts.
 pub fn wait(project: &Project, slug: &str, poll: Duration) -> Result<Wake, Error> {
     loop {
         let forwarded = take_markers(&project.forward_markers(slug))?;
@@ -566,11 +583,7 @@ pub fn wait(project: &Project, slug: &str, poll: Duration) -> Result<Wake, Error
             return Ok(Wake::Forwarded(forwarded));
         }
         let feature = project.feature(slug)?;
-        let busy = feature.tickets.iter().any(|t| {
-            t.meta.route == Route::Floor
-                && matches!(t.status, Status::ReadyForAgent | Status::Claimed)
-        });
-        if !busy {
+        if floor_idle(&feature) {
             return Ok(Wake::FloorIdle);
         }
         thread::sleep(poll);
@@ -883,6 +896,14 @@ mod tests {
             ask(&r.project, "auth", 1, "001"),
             Err(Error::Refused(_))
         ));
+    }
+
+    #[test]
+    fn waiting_for_initial_approval_is_not_floor_idle() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        r.ticket("02-logout", "needs-triage", "src/logout/*");
+        assert!(!floor_idle(&r.project.feature("auth").unwrap()));
     }
 
     #[test]
