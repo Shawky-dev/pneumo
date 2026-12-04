@@ -1,6 +1,6 @@
 # Pneumo Protocol — version 1
 
-Shared reference for every Pneumo agent. Your own steps are in your agent prompt; this file holds what all roles share. Pneumo extends Matt Pocock's skills format: his local-markdown tracker, his spec and ticket templates, his status vocabulary. Templates showing every Pneumo field are in `templates/` beside this file.
+Shared reference for every Pneumo agent. Your own steps are in your agent prompt; this file holds what all roles share. Pneumo extends Matt Pocock's skills format: his local-markdown tracker, his spec and ticket templates, his status vocabulary. Templates showing every Pneumo field are in `.pneumo/templates/`, which `pneumo init` copies into the project.
 
 ## Roles
 

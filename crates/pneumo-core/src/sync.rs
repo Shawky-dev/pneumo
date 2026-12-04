@@ -1,0 +1,59 @@
+//! Committed copies that must stay in step with their single source of truth.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+use crate::doc;
+use crate::policy::{self, Role};
+
+fn repo_file(relative: &str) -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct AgentFile {
+    permissions: Vec<FileRule>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct FileRule {
+    action: String,
+    resource: String,
+    effect: String,
+}
+
+#[test]
+fn opencode_agents_carry_the_policy_rules() {
+    for role in [Role::Ops, Role::Worker, Role::WorkerStrong] {
+        let name = role.opencode_agent().unwrap();
+        let text = repo_file(&format!("opencode/agents/{name}.md"));
+        let file: AgentFile = serde_norway::from_str(doc::split(&text).0.unwrap()).unwrap();
+        let expected: Vec<FileRule> = policy::rules(role)
+            .into_iter()
+            .map(|rule| FileRule {
+                action: rule.action.as_str().into(),
+                resource: rule.resource,
+                effect: rule.effect.as_str().into(),
+            })
+            .collect();
+        assert_eq!(
+            file.permissions, expected,
+            "opencode/agents/{name}.md: permissions must be policy::rules(Role::{role:?}), in order"
+        );
+    }
+}
+
+#[test]
+fn protocol_skill_inlines_protocol_md() {
+    let skill = repo_file("plugin/skills/protocol/SKILL.md");
+    let body = doc::split(&skill).1.trim_start();
+    assert!(
+        body == repo_file("PROTOCOL.md"),
+        "plugin/skills/protocol/SKILL.md: its body must be PROTOCOL.md, verbatim"
+    );
+}

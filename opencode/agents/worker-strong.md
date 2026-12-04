@@ -7,7 +7,10 @@ permissions:
   - {action: edit, resource: "*", effect: allow}
   - {action: edit, resource: ".scratch/*", effect: deny}
   - {action: edit, resource: "GLOSSARY.md", effect: deny}
+  - {action: edit, resource: "GLOSSARY-MAP.md", effect: deny}
+  - {action: edit, resource: "*/GLOSSARY.md", effect: deny}
   - {action: edit, resource: "docs/adr/*", effect: deny}
+  - {action: edit, resource: "*/docs/adr/*", effect: deny}
   - {action: edit, resource: ".opencode/*", effect: deny}
   - {action: edit, resource: ".claude/*", effect: deny}
   - {action: edit, resource: ".pneumo/*", effect: deny}

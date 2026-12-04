@@ -8,4 +8,4 @@ A two-manager coding workflow. Opus plans **upstairs** in Claude Code; an ops ma
 - `plugin/` — the Claude Code plugin: `planner`, `implementer`, `scout`, and the protocol skill.
 - `opencode/agents/` — `ops`, `worker`, `worker-strong`.
 
-Status: build step 1 (protocol, templates, agent definitions). The `pneumo` binary comes next.
+Status: build step 2. `crates/pneumo-core` reads the tracker, computes the frontier, and holds the policy table; `crates/pneumo` provides `pneumo hook pre-tool-use`, the Claude-side guardrail. `cargo test --workspace` also checks that the opencode agents' permissions and the protocol skill match their sources.

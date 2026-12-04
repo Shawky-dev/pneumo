@@ -187,10 +187,10 @@ Rules: **every user action is a core command first** (if it isn't reachable from
 One repo, one version number, three install targets:
 
 - **The `pneumo` binary.**
-- **A Claude Code plugin** — `planner`, `implementer`, `scout`, the protocol skill, the hook. Depends on the mattpocock-skills plugin.
+- **A Claude Code plugin** — `planner`, `implementer`, `scout`, the protocol skill, the hook (`pneumo hook pre-tool-use` on every tool call). Depends on the mattpocock-skills plugin. The skill's body *is* `PROTOCOL.md`, inlined so agents never need to read a file outside the project; a test keeps the two identical.
 - **opencode agents** — `ops`, `worker`, `worker-strong` — installed globally, with `PROTOCOL.md` copied to `~/.config/opencode/pneumo/`.
 
-Committed per project: `.scratch/<feature>/` on feature branches, `GLOSSARY.md`, `docs/adr/`, `.pneumo/config.toml`, the workers' conventions file, generated permission files. Ignored: `.pneumo/local/` (session ids, event logs, forward markers) and worktrees.
+Committed per project: `.pneumo/templates/` (copied by `pneumo init`), `.scratch/<feature>/` on feature branches, `GLOSSARY.md`, `docs/adr/`, `.pneumo/config.toml`, the workers' conventions file, generated permission files. Ignored: `.pneumo/local/` (session ids, event logs, forward markers) and worktrees.
 
 ## 15. Build order
 
@@ -204,12 +204,14 @@ Pneumo is built directly in ordinary Claude Code sessions and tried on a sandbox
 
 ## 16. To verify during the build
 
-- `agent_type` is set in hook input for a main session started with `--agent`.
+Verified in step 2 (Claude Code 2.1.312): a session started with `--agent pneumo:planner` reports `agent_type: "pneumo:planner"` and no `agent_id`; its subagents report their own `agent_type` and `agent_id` and share its `session_id`. The hook registers planner sessions in `.pneumo/local/sessions/` and holds any other agent in them to read-only (**guest**) rules. A hook deny holds even under `acceptEdits`.
+
+Still open:
+
 - Whether opencode `policies` can target a single agent.
 - Whether opencode resolves `edit` resources project-relative (`.scratch/*/reports/*`) or absolute.
 - Whether opencode 2.4.2 can load his `tdd` skill for floor workers, and from which folder.
 - Whether opencode's `{file:...}` prompt include works (else the installer copies `PROTOCOL.md`).
-- The plugin's `PROTOCOL.md` symlink survives a real plugin install (else the build copies it).
 - `scout` and `implementer` actually run on their configured models.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.
 - **You:** "Allow paid endpoints that train on request data" is off in the opencode Go Console.
