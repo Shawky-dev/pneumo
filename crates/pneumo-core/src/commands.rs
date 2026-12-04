@@ -864,6 +864,7 @@ mod tests {
     #[ignore]
     fn live_floor_agents_must_carry_exactly_the_policy_rules() {
         let r = Repo::new();
+        crate::setup::init(&r.project).unwrap();
         let client = Client::connect().unwrap();
         let installed = check_floor_agents(&r.project, &client);
 
