@@ -22,6 +22,8 @@ permissions:
   - {action: shell, resource: "git checkout *", effect: deny}
   - {action: shell, resource: "git rebase *", effect: deny}
   - {action: shell, resource: "git stash *", effect: deny}
+  # Guardrail: approval and inbox routing belong to the human.
+  - {action: shell, resource: "pneumo *", effect: deny}
   - {action: subagent, resource: "*", effect: deny}
 ---
 

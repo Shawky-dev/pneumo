@@ -178,6 +178,16 @@ const OPS_SHELL: &[&str] = &[
     "pneumo ask *",
 ];
 
+/// Pneumo commands that belong to the human (and the planner): approval,
+/// inbox routing and floor restarts. Builders never route their own work.
+const HUMAN_PNEUMO: &[&str] = &[
+    "pneumo approve *",
+    "pneumo answer *",
+    "pneumo forward *",
+    "pneumo retriage *",
+    "pneumo resume *",
+];
+
 /// History belongs to whoever claimed the ticket.
 const HISTORY_REWRITES: &[&str] = &[
     "git push *",
@@ -215,6 +225,7 @@ pub fn rules(role: Role) -> Vec<Rule> {
             b.add(Action::Edit, &[".scratch/*/reports/*"], Effect::Allow);
             b.add(Action::Shell, &["*"], Effect::Allow);
             b.add(Action::Shell, HISTORY_REWRITES, Effect::Deny);
+            b.add(Action::Shell, HUMAN_PNEUMO, Effect::Deny);
         }
         Role::Ops => {
             b.add(Action::Edit, &["*"], Effect::Deny);
@@ -238,6 +249,7 @@ pub fn rules(role: Role) -> Vec<Rule> {
             b.add(Action::Shell, &["*"], Effect::Allow);
             b.add(Action::Shell, &["git commit *"], Effect::Deny);
             b.add(Action::Shell, HISTORY_REWRITES, Effect::Deny);
+            b.add(Action::Shell, &["pneumo *"], Effect::Deny);
             b.add(Action::Subagent, &["*"], Effect::Deny);
         }
     }
@@ -395,6 +407,43 @@ mod tests {
         assert_eq!(
             decide(Role::Implementer, Action::Shell, "git push", &[]),
             Deny
+        );
+    }
+
+    #[test]
+    fn builders_never_approve_or_route_their_own_work() {
+        for command in [
+            "pneumo approve",
+            "pneumo answer q1 yes",
+            "pneumo forward q1",
+        ] {
+            assert_eq!(
+                decide(Role::Worker, Action::Shell, command, &[]),
+                Deny,
+                "{command}"
+            );
+            assert_eq!(
+                decide(Role::Implementer, Action::Shell, command, &[]),
+                Deny,
+                "{command}"
+            );
+        }
+        assert_eq!(
+            decide(Role::Worker, Action::Shell, "pneumo claim 01", &[]),
+            Deny
+        );
+        assert_eq!(
+            decide(Role::Implementer, Action::Shell, "pneumo claim 01", &[]),
+            Allow
+        );
+        assert_eq!(
+            decide(
+                Role::Implementer,
+                Action::Shell,
+                "pneumo resolve 01 --commit a",
+                &[]
+            ),
+            Allow
         );
     }
 }
