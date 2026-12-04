@@ -254,6 +254,37 @@ pub fn in_flight(project: &Project) -> Result<Option<(String, PathBuf)>, Error> 
     }))
 }
 
+/// The main checkout: the first worktree git lists.
+pub fn main_checkout(project: &Project) -> Result<Project, Error> {
+    let root = git::worktrees(&project.root)?
+        .into_iter()
+        .next()
+        .map_or_else(|| project.root.clone(), |w| w.path);
+    Ok(Project { root })
+}
+
+/// The feature a command acts on and the checkout it lives in: the named
+/// feature, the checked-out `pneumo/<feature>` branch, or the one in flight.
+/// `None` when there is none of those.
+pub fn target(
+    project: &Project,
+    feature: Option<&str>,
+) -> Result<Option<(Project, String)>, Error> {
+    let in_flight = in_flight(project)?;
+    if let Some(name) = feature {
+        if let Some((slug, path)) = &in_flight
+            && slug == name
+        {
+            return Ok(Some((Project { root: path.clone() }, slug.clone())));
+        }
+        return Ok(Some((project.clone(), name.to_string())));
+    }
+    if let Ok(slug) = project.feature_slug(None) {
+        return Ok(Some((project.clone(), slug)));
+    }
+    Ok(in_flight.map(|(slug, path)| (Project { root: path }, slug)))
+}
+
 /// Starts a feature: branch `pneumo/<slug>` in its own worktree, with an
 /// empty tracker. Returns the worktree's path.
 pub fn feature_start(project: &Project, slug: &str) -> Result<PathBuf, Error> {
@@ -449,10 +480,21 @@ mod tests {
         let (dir, project) = repo();
         let err = feature_start(&project, "auth").unwrap_err().to_string();
         assert!(err.contains("pneumo init"), "{err}");
+        assert!(target(&project, None).unwrap().is_none());
 
         init(&project).unwrap();
         commit_all(dir.path());
         let path = feature_start(&project, "auth").unwrap();
+        let (found, slug) = target(&project, None).unwrap().unwrap();
+        assert_eq!(
+            (found.root.as_path(), slug.as_str()),
+            (path.as_path(), "auth")
+        );
+        let (_, slug) = target(&Project { root: path.clone() }, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slug, "auth");
+        assert_eq!(main_checkout(&found).unwrap().root, project.root);
         assert!(path.ends_with(".pneumo/local/worktrees/auth"));
         assert!(path.join(".scratch/auth/issues").is_dir());
         assert_eq!(

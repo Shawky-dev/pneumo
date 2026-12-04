@@ -129,11 +129,28 @@ pub struct TicketDetail {
     pub diff: Option<String>,
 }
 
+/// The project with no feature in flight: where a new one starts.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+pub struct HomeView {
+    /// The main checkout's path.
+    pub project: String,
+    /// Whether `pneumo init`'s files are committed, so a feature can start.
+    pub ready: bool,
+}
+
+/// `snapshot` carries `dashboard`, `home` carries `home`, `problem` carries
+/// `message`.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 pub struct EventView {
     pub kind: String,
     pub dashboard: Option<Dashboard>,
+    pub home: Option<HomeView>,
     pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+pub struct FeatureRequest {
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -555,45 +572,57 @@ fn session_view(
     }
 }
 
-/// Polls the tracker and the floor, sending a snapshot whenever it changes.
-pub fn subscribe(project: &Project, slug: &str, pressure: Option<Pressure>) -> Subscription {
+/// What the view shows now: the feature in flight (or `feature`, when named),
+/// or the project's home when there is none.
+pub fn state(
+    home: &Project,
+    feature: Option<&str>,
+    pressure: Option<Pressure>,
+) -> Result<EventView, Error> {
+    Ok(match crate::setup::target(home, feature)? {
+        Some((project, slug)) => EventView {
+            kind: "snapshot".into(),
+            dashboard: Some(dashboard(&project, &slug, pressure)?),
+            home: None,
+            message: None,
+        },
+        None => EventView {
+            kind: "home".into(),
+            dashboard: None,
+            home: Some(HomeView {
+                project: home.root.display().to_string(),
+                ready: crate::git::in_head(&home.root, ".pneumo/config.toml"),
+            }),
+            message: None,
+        },
+    })
+}
+
+/// Polls the tracker and the floor, sending the view's state whenever it
+/// changes: a feature's snapshot, or the home once no feature is in flight.
+pub fn subscribe(
+    home: &Project,
+    feature: Option<String>,
+    pressure: Option<Pressure>,
+) -> Subscription {
     let (sender, receiver) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = Arc::clone(&stop);
-    let project = project.clone();
-    let slug = slug.to_string();
+    let home = home.clone();
     thread::spawn(move || {
-        let mut last_snapshot: Option<Dashboard> = None;
-        let mut last_problem: Option<String> = None;
+        let mut last: Option<EventView> = None;
         while !stopped.load(Ordering::Relaxed) {
-            let event = match dashboard(&project, &slug, pressure) {
-                Ok(dashboard) => {
-                    last_problem = None;
-                    (last_snapshot.as_ref() != Some(&dashboard)).then(|| {
-                        last_snapshot = Some(dashboard.clone());
-                        EventView {
-                            kind: "snapshot".into(),
-                            dashboard: Some(dashboard),
-                            message: None,
-                        }
-                    })
+            let event = state(&home, feature.as_deref(), pressure).unwrap_or_else(|e| EventView {
+                kind: "problem".into(),
+                dashboard: None,
+                home: None,
+                message: Some(e.to_string()),
+            });
+            if last.as_ref() != Some(&event) {
+                last = Some(event.clone());
+                if sender.send(event).is_err() {
+                    break;
                 }
-                Err(e) => {
-                    let message = e.to_string();
-                    (last_problem.as_deref() != Some(&message)).then(|| {
-                        last_problem = Some(message.clone());
-                        EventView {
-                            kind: "problem".into(),
-                            dashboard: None,
-                            message: Some(message),
-                        }
-                    })
-                }
-            };
-            if let Some(event) = event
-                && sender.send(event).is_err()
-            {
-                break;
             }
             thread::sleep(Duration::from_secs(1));
         }
@@ -621,7 +650,9 @@ mod tests {
             SessionView::decl(&config),
             ActivityView::decl(&config),
             TicketDetail::decl(&config),
+            HomeView::decl(&config),
             EventView::decl(&config),
+            FeatureRequest::decl(&config),
             ApproveRequest::decl(&config),
             TicketRequest::decl(&config),
             AnswerRequest::decl(&config),

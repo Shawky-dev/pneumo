@@ -11,7 +11,7 @@ A two-manager coding workflow. Opus plans **upstairs** in Claude Code; an ops ma
 
 Status: steps 1–5 are built. The CLI covers planning handoff, the floor's frontier, inbox routing, pressure plans and status; `pneumo view` shows the same state live, both providers' spend and plan windows, and accepts approvals, inbox answers and routing actions.
 
-Build the UI and binary with `just build`. Run the view from your project; every feature command finds the feature in flight:
+Build the UI and binary with `just build`. Run the view from your project. It can stay open between features: with none in flight it offers to start one, and every feature command finds the feature in flight:
 
 ```sh
 pneumo view

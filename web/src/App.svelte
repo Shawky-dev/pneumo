@@ -5,12 +5,16 @@
     ActivityView,
     Dashboard,
     EventView,
+    HomeView,
     SessionView,
     TicketDetail,
     TicketView,
   } from "./api/types.ts";
 
   let dashboard = $state<Dashboard | null>(null);
+  let home = $state<HomeView | null>(null);
+  let featureName = $state("");
+  let copied = $state(false);
   let problem = $state("");
   let busy = $state("");
   let answers = $state<Record<string, string>>({});
@@ -108,9 +112,9 @@
 
   async function refresh() {
     try {
-      const response = await fetch("/api/status");
+      const response = await fetch("/api/state");
       if (!response.ok) throw new Error(await response.text());
-      dashboard = (await response.json()) as Dashboard;
+      apply((await response.json()) as EventView);
     } catch (error) {
       problem = String(error);
     }
@@ -159,9 +163,25 @@
     }
   }
 
+  async function copyUp() {
+    await navigator.clipboard.writeText("pneumo up");
+    copied = true;
+    setTimeout(() => (copied = false), 1500);
+  }
+
   function onEvent(message: MessageEvent) {
-    const event = JSON.parse(message.data) as EventView;
-    if (event.kind === "snapshot" && event.dashboard) {
+    apply(JSON.parse(message.data) as EventView);
+  }
+
+  function apply(event: EventView) {
+    if (event.kind === "home" && event.home) {
+      dashboard = null;
+      home = event.home;
+      selected = null;
+      detail = null;
+      problem = "";
+    } else if (event.kind === "snapshot" && event.dashboard) {
+      home = null;
       const before = dashboard?.tickets.find((t) => t.number === selected);
       dashboard = event.dashboard;
       problem = "";
@@ -309,7 +329,14 @@
   <div class="grid">
     <section class="lanes" aria-label="Tickets">
       {#if lanes.length === 0}
-        <p class="empty">Planning upstairs. Tickets appear here once the planner writes them.</p>
+        <div class="planning">
+          <p><strong>Planning upstairs.</strong> Tickets appear here once the planner writes them.</p>
+          <p class="muted">
+            Start the planner in your Claude Code pane:
+            <code>pneumo up</code>
+            <button class="link" onclick={copyUp}>{copied ? "copied" : "copy"}</button>
+          </p>
+        </div>
       {/if}
       {#each lanes as l (l.ticket.number)}
         <button class="lane tone-{l.tone}" class:open={selected === l.ticket.number} onclick={() => open(l.ticket.number)}>
@@ -385,6 +412,43 @@
       {/if}
     </aside>
   </div>
+{:else if home}
+  <main class="home">
+    <p class="brand">pneumo</p>
+    <h1>No feature in flight</h1>
+    <p class="muted"><code>{home.project}</code></p>
+    {#if problem}
+      <p class="problem">{problem}</p>
+    {/if}
+    {#if home.ready}
+      <form
+        class="start"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void act("/api/feature/start", { name: featureName.trim() });
+        }}
+      >
+        <input
+          bind:value={featureName}
+          placeholder="feature-name"
+          aria-label="Feature name"
+          pattern="[a-z0-9\-]+"
+          title="lowercase letters, digits and dashes"
+          autocomplete="off"
+        />
+        <button class="primary" disabled={busy !== "" || !featureName.trim()}>Start feature</button>
+      </form>
+      <p class="muted">
+        Creates branch <code>pneumo/{featureName.trim() || "<name>"}</code> in its own worktree. Then run
+        <code>pneumo up</code> in your Claude Code pane to plan it.
+      </p>
+    {:else}
+      <p>
+        This project isn't set up yet. Run <code>pneumo init</code>, fill in <code>.pneumo/config.toml</code>
+        and <code>.pneumo/conventions.md</code>, and commit them.
+      </p>
+    {/if}
+  </main>
 {:else}
   <p class="loading">{problem || "Reading the tracker…"}</p>
 {/if}
@@ -838,5 +902,42 @@
   .loading {
     padding: 40px 20px;
     color: var(--muted);
+  }
+  .planning {
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .planning p {
+    margin: 0;
+  }
+  .planning p + p {
+    margin-top: 6px;
+  }
+  .home {
+    max-width: 560px;
+    margin: 12vh auto 0;
+    padding: 0 16px;
+  }
+  .home h1 {
+    font-size: 22px;
+    margin: 4px 0;
+  }
+  .home .problem {
+    margin: 12px 0 0;
+  }
+  .start {
+    display: flex;
+    gap: 8px;
+    margin: 20px 0 10px;
+  }
+  .start input {
+    flex: 1;
+    font: inherit;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--panel);
+    color: var(--text);
   }
 </style>

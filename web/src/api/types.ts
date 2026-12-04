@@ -52,7 +52,19 @@ export type TicketDetail = { number: number, ticket: string, report: string | nu
  */
 diff: string | null, };
 
-export type EventView = { kind: string, dashboard: Dashboard | null, message: string | null, };
+export type HomeView = { 
+/**
+ * The main checkout's path.
+ */
+project: string, 
+/**
+ * Whether `pneumo init`'s files are committed, so a feature can start.
+ */
+ready: boolean, };
+
+export type EventView = { kind: string, dashboard: Dashboard | null, home: HomeView | null, message: string | null, };
+
+export type FeatureRequest = { name: string, };
 
 export type ApproveRequest = { tickets: Array<number>, };
 

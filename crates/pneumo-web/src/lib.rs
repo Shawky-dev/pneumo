@@ -15,9 +15,10 @@ use axum::{Json, Router};
 use pneumo_core::commands::{self, Error as CoreError, Project};
 use pneumo_core::model::Pressure;
 use pneumo_core::opencode::Client;
+use pneumo_core::setup;
 use pneumo_core::view::{
-    ActionReply, AnswerRequest, ApproveRequest, EventView, InboxRequest, TicketDetail,
-    TicketRequest, dashboard, subscribe, ticket_detail,
+    ActionReply, AnswerRequest, ApproveRequest, EventView, FeatureRequest, InboxRequest,
+    TicketDetail, TicketRequest, dashboard, state as view_state, subscribe, ticket_detail,
 };
 use rust_embed::RustEmbed;
 use tokio_stream::StreamExt;
@@ -27,12 +28,23 @@ use tokio_stream::wrappers::ReceiverStream;
 #[folder = "../../web/dist/"]
 struct Assets;
 
+/// The view serves one project. Each request finds its feature afresh, so a
+/// feature started from the CLI or the view shows up without a restart.
 #[derive(Clone)]
 struct AppState {
-    project: Project,
-    slug: String,
+    /// The main checkout.
+    home: Project,
+    /// A feature named with `--feature`; otherwise the one in flight.
+    feature: Option<String>,
     pressure: Option<Pressure>,
     dev: bool,
+}
+
+impl AppState {
+    fn target(&self) -> Result<(Project, String), ApiError> {
+        setup::target(&self.home, self.feature.as_deref())?
+            .ok_or_else(|| ApiError("no feature in flight; start one first".into()))
+    }
 }
 
 struct ApiError(String);
@@ -52,8 +64,8 @@ impl From<CoreError> for ApiError {
 type ApiResult<T> = Result<Json<T>, ApiError>;
 
 pub fn serve(
-    project: Project,
-    slug: String,
+    home: Project,
+    feature: Option<String>,
     pressure: Option<Pressure>,
     port: u16,
     dev: bool,
@@ -61,8 +73,8 @@ pub fn serve(
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     runtime.block_on(async move {
         let app = router(AppState {
-            project,
-            slug,
+            home,
+            feature,
             pressure,
             dev,
         });
@@ -77,6 +89,8 @@ pub fn serve(
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/status", get(status))
+        .route("/api/state", get(current))
+        .route("/api/feature/start", post(start_feature))
         .route("/api/approve", post(approve))
         .route("/api/answer", post(answer))
         .route("/api/forward", post(forward))
@@ -110,30 +124,46 @@ async fn local_host_only(request: Request<Body>, next: Next) -> Response {
 }
 
 async fn ticket(State(state): State<AppState>, Path(number): Path<u32>) -> ApiResult<TicketDetail> {
-    Ok(Json(ticket_detail(&state.project, &state.slug, number)?))
+    let (project, slug) = state.target()?;
+    Ok(Json(ticket_detail(&project, &slug, number)?))
+}
+
+async fn current(State(state): State<AppState>) -> ApiResult<EventView> {
+    Ok(Json(view_state(
+        &state.home,
+        state.feature.as_deref(),
+        state.pressure,
+    )?))
+}
+
+async fn start_feature(
+    State(state): State<AppState>,
+    Json(request): Json<FeatureRequest>,
+) -> ApiResult<ActionReply> {
+    setup::feature_start(&state.home, &request.name)?;
+    Ok(Json(ActionReply {
+        message: format!(
+            "started {}; run `pneumo up` in your Claude Code pane to plan it",
+            request.name
+        ),
+        approved: Vec::new(),
+        session: None,
+    }))
 }
 
 async fn status(State(state): State<AppState>) -> ApiResult<pneumo_core::view::Dashboard> {
-    Ok(Json(dashboard(
-        &state.project,
-        &state.slug,
-        state.pressure,
-    )?))
+    let (project, slug) = state.target()?;
+    Ok(Json(dashboard(&project, &slug, state.pressure)?))
 }
 
 async fn approve(
     State(state): State<AppState>,
     Json(request): Json<ApproveRequest>,
 ) -> ApiResult<ActionReply> {
-    let approved = commands::approve(&state.project, &state.slug, &request.tickets)?;
+    let (project, slug) = state.target()?;
+    let approved = commands::approve(&project, &slug, &request.tickets)?;
     let client = Client::connect().map_err(|e| ApiError(e.to_string()))?;
-    let session = commands::handoff(
-        &state.project,
-        &state.slug,
-        &approved,
-        state.pressure,
-        &client,
-    )?;
+    let session = commands::handoff(&project, &slug, &approved, state.pressure, &client)?;
     Ok(Json(ActionReply {
         message: if session.is_some() {
             "approved and handed to the floor".into()
@@ -149,14 +179,9 @@ async fn answer(
     State(state): State<AppState>,
     Json(request): Json<AnswerRequest>,
 ) -> ApiResult<ActionReply> {
+    let (project, slug) = state.target()?;
     let client = Client::connect().map_err(|e| ApiError(e.to_string()))?;
-    commands::answer(
-        &state.project,
-        &state.slug,
-        &request.inbox,
-        &request.text,
-        &client,
-    )?;
+    commands::answer(&project, &slug, &request.inbox, &request.text, &client)?;
     Ok(Json(ActionReply {
         message: format!("answered inbox {}", request.inbox),
         approved: Vec::new(),
@@ -168,7 +193,8 @@ async fn forward(
     State(state): State<AppState>,
     Json(request): Json<InboxRequest>,
 ) -> ApiResult<ActionReply> {
-    commands::forward(&state.project, &state.slug, &request.inbox)?;
+    let (project, slug) = state.target()?;
+    commands::forward(&project, &slug, &request.inbox)?;
     Ok(Json(ActionReply {
         message: format!("forwarded inbox {}", request.inbox),
         approved: Vec::new(),
@@ -180,7 +206,8 @@ async fn retriage(
     State(state): State<AppState>,
     Json(request): Json<TicketRequest>,
 ) -> ApiResult<ActionReply> {
-    commands::retriage(&state.project, &state.slug, request.ticket)?;
+    let (project, slug) = state.target()?;
+    commands::retriage(&project, &slug, request.ticket)?;
     Ok(Json(ActionReply {
         message: format!("ticket {:02} needs triage", request.ticket),
         approved: Vec::new(),
@@ -189,8 +216,9 @@ async fn retriage(
 }
 
 async fn resume(State(state): State<AppState>) -> ApiResult<ActionReply> {
+    let (project, slug) = state.target()?;
     let client = Client::connect().map_err(|e| ApiError(e.to_string()))?;
-    let session = commands::resume(&state.project, &state.slug, state.pressure, &client)?;
+    let session = commands::resume(&project, &slug, state.pressure, &client)?;
     Ok(Json(ActionReply {
         message: "ops resumed".into(),
         approved: Vec::new(),
@@ -201,7 +229,7 @@ async fn resume(State(state): State<AppState>) -> ApiResult<ActionReply> {
 async fn events(
     State(state): State<AppState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<SseEvent, Infallible>>> {
-    let subscription = subscribe(&state.project, &state.slug, state.pressure);
+    let subscription = subscribe(&state.home, state.feature.clone(), state.pressure);
     let (sender, receiver) = tokio::sync::mpsc::channel::<EventView>(32);
     std::thread::spawn(move || {
         while let Ok(event) = subscription.recv() {

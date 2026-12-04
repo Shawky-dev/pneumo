@@ -164,12 +164,12 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         }
         Command::Up => return up(&project, cli.feature.as_deref()),
         Command::View { dev, port } => {
-            let (project, slug) = target(&project, cli.feature.as_deref())?;
+            let home = setup::main_checkout(&project)?;
             println!("pneumo view: http://127.0.0.1:{port}");
             if dev {
                 println!("UI: http://127.0.0.1:5173 (proxied by the view server)");
             }
-            return pneumo_web::serve(project, slug, cli.pressure, port, dev)
+            return pneumo_web::serve(home, cli.feature, cli.pressure, port, dev)
                 .map_err(commands::Error::Io);
         }
         Command::Models => {
@@ -352,25 +352,11 @@ fn statusline(wrap_file: Option<&Path>) -> Result<(), commands::Error> {
 /// Every feature command acts in the feature's worktree, so it works the same
 /// from the main checkout as from inside the worktree.
 fn target(project: &Project, feature: Option<&str>) -> Result<(Project, String), commands::Error> {
-    let in_flight = setup::in_flight(project)?;
-    if let Some(name) = feature {
-        if let Some((slug, path)) = &in_flight
-            && slug == name
-        {
-            return Ok((Project { root: path.clone() }, slug.clone()));
-        }
-        project.feature_slug(Some(name))?;
-        return Ok((project.clone(), name.to_string()));
-    }
-    if let Ok(slug) = project.feature_slug(None) {
-        return Ok((project.clone(), slug));
-    }
-    match in_flight {
-        Some((slug, path)) => Ok((Project { root: path }, slug)),
-        None => Err(commands::Error::Refused(
+    setup::target(project, feature)?.ok_or_else(|| {
+        commands::Error::Refused(
             "no feature in flight; run `pneumo feature start <name>` or pass --feature".into(),
-        )),
-    }
+        )
+    })
 }
 
 fn print_report(report: &Report) {
