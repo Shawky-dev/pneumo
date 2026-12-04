@@ -141,6 +141,20 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
     Ok(chosen.iter().map(|t| t.number).collect())
 }
 
+/// Rules that govern floor agents, ignoring consecutive duplicates. A feature
+/// worktree sits below its main checkout, so opencode merges both copies of
+/// the project's generated verify allow. Repeating a rule is a no-op when the
+/// last match wins.
+fn governed_permissions(permissions: &[PermissionRule]) -> Vec<&PermissionRule> {
+    let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
+    let mut rules: Vec<&PermissionRule> = permissions
+        .iter()
+        .filter(|rule| governed.contains(&rule.action.as_str()))
+        .collect();
+    rules.dedup();
+    rules
+}
+
 /// Checks that opencode runs each floor agent here under exactly Pneumo's
 /// rules. A project's `.opencode/` can append permission rules to a global
 /// agent, and the last matching rule wins, so the rules that count are the
@@ -183,12 +197,7 @@ pub fn check_floor_agents(project: &Project, client: &Client) -> Result<(), Erro
                 effect: effect.as_str().into(),
             })
             .collect();
-        let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
-        let actual: Vec<&PermissionRule> = agent
-            .permissions
-            .iter()
-            .filter(|rule| governed.contains(&rule.action.as_str()))
-            .collect();
+        let actual = governed_permissions(&agent.permissions);
         let show = |rule: Option<&PermissionRule>| {
             rule.map_or("nothing".into(), |r| {
                 format!("`{} {} {}`", r.action, r.resource, r.effect)
@@ -742,6 +751,22 @@ mod tests {
             .to_string();
         assert!(err.contains("src/billing/invoice.rs"), "{err}");
         assert_eq!(r.status(1), Status::Claimed);
+    }
+
+    #[test]
+    fn repeated_permissions_from_nested_worktrees_are_noops() {
+        let allow = PermissionRule {
+            action: "shell".into(),
+            resource: "bun test *".into(),
+            effect: "allow".into(),
+        };
+        let deny = PermissionRule {
+            effect: "deny".into(),
+            ..allow.clone()
+        };
+        let permissions = vec![allow.clone(), allow.clone(), deny.clone()];
+
+        assert_eq!(governed_permissions(&permissions), [&allow, &deny]);
     }
 
     /// The installed agents carry Pneumo's rules, and a project rule appended

@@ -39,6 +39,7 @@ Verified 2026-12-03 (Claude Code 2.1.312, opencode 2.4.2):
 - opencode subagents run in the background, in parallel, on their own model, start fresh, are navigable and interruptible in the TUI, and accept follow-ups from their parent. Nesting depth defaults to 1. The `subagent` tool has no worktree option: children run in the parent's directory.
 - A project opencode agent with the same name as a global one is **merged**: scalar fields replace, permission rules append. A project agent file with no body replaces the prompt with an empty one; a permissions-only entry under `agents` in `.opencode/opencode.json` keeps it. Within one project, `opencode.json` rules come before the agent file's.
 - The shared server reads a project's config when it first sees the directory (its agents answer 404 for a moment meanwhile) and picks up config edits within a second. It keeps every directory it has loaded; one that's been deleted makes `location.reload` fail for every project until it's evicted.
+- A feature worktree nested below its main checkout resolves both project config files, so the generated verify allow appears twice. Pneumo ignores consecutive duplicate rules when checking resolved permissions; repetition is a no-op under last-match-wins (verified in step 4, 2026-12-04).
 - Go meters every paid model against one shared dollar allowance, so token price matters. Each response reports its real cost.
 - `-contributor` and free Go models train on prompts.
 
