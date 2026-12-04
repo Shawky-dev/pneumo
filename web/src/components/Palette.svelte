@@ -46,6 +46,13 @@
           list.push({ label: `Diff of ${nn(t.number)}`, hint: t.commit.slice(0, 7), run: () => openTicket(t.number, "diff") });
         }
       }
+      if (d.verdict === "accepted") {
+        list.push({
+          label: "Finish the feature",
+          hint: "after merging: removes its worktree and branch",
+          run: () => void act("/api/feature/finish"),
+        });
+      }
       list.push({ label: "Copy pneumo up", hint: "start the planner in your Claude Code pane", run: () => void copy("pneumo up") });
     } else if (app.home?.ready) {
       list.push({

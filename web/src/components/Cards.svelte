@@ -108,7 +108,15 @@
     {#if d.verdict === "accepted"}
       <article class="card done">
         <header><span class="kind">Verdict: accepted</span></header>
-        <p>Commit the final tracker, then merge <code>pneumo/{d.feature}</code>.</p>
+        <p>
+          Commit the final tracker and merge <code>pneumo/{d.feature}</code>. Then finish the feature: its worktree and
+          branch go, and this page returns to the start screen.
+        </p>
+        <div class="actions">
+          <button class="primary" disabled={app.busy !== ""} onclick={() => act("/api/feature/finish")}>
+            Finish feature
+          </button>
+        </div>
       </article>
     {:else if d.phase === "review"}
       <article class="card done">

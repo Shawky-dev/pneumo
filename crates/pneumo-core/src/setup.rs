@@ -310,10 +310,19 @@ pub fn feature_start(project: &Project, slug: &str) -> Result<PathBuf, Error> {
                 .into(),
         ));
     }
-    let main = git::worktrees(&project.root)?
+    let main = main_checkout(project)?.root;
+    let conventions =
+        fs::read_to_string(main.join(".pneumo").join("conventions.md")).unwrap_or_default();
+    let unfilled = placeholders(TEMPLATES[4].1)
         .into_iter()
-        .next()
-        .map_or_else(|| project.root.clone(), |w| w.path);
+        .filter(|p| conventions.contains(p))
+        .collect::<Vec<_>>();
+    if !unfilled.is_empty() {
+        return Err(Error::Refused(format!(
+            ".pneumo/conventions.md still has {}; every worker reads it, so fill it in and commit it",
+            unfilled.join(", ")
+        )));
+    }
     let path = main.join(WORKTREES).join(slug);
     git::add_worktree(&project.root, &path, &format!("pneumo/{slug}"))?;
     for dir in ["issues", "reports", "inbox"] {
@@ -321,6 +330,62 @@ pub fn feature_start(project: &Project, slug: &str) -> Result<PathBuf, Error> {
         fs::create_dir_all(&dir).map_err(io(&dir))?;
     }
     Ok(path)
+}
+
+/// Ends the feature in flight once it is accepted, committed and merged:
+/// `forget` unloads its worktree from opencode first, because a deleted
+/// directory the server still holds breaks its config reload for every
+/// project. Then the worktree and its merged branch go. Returns the feature.
+pub fn feature_finish(
+    project: &Project,
+    forget: impl FnOnce(&Path) -> Result<(), Error>,
+) -> Result<String, Error> {
+    let main = main_checkout(project)?;
+    let Some((slug, path)) = in_flight(&main)? else {
+        return Err(Error::Refused("no feature in flight".into()));
+    };
+    let feature = Project { root: path.clone() }.feature(&slug)?;
+    let verdict = feature
+        .spec
+        .as_ref()
+        .map_or("pending", |s| s.meta.verdict.as_str());
+    if verdict != "accepted" {
+        return Err(Error::Refused(format!(
+            "{slug}'s verdict is {verdict}; finish it once the planner accepts it"
+        )));
+    }
+    let dirty = git::dirty_files(&path)?;
+    if !dirty.is_empty() {
+        return Err(Error::Refused(format!(
+            "{slug} has uncommitted changes ({}); commit the final tracker first",
+            dirty.join(", ")
+        )));
+    }
+    let branch = format!("pneumo/{slug}");
+    if !git::is_merged(&main.root, &branch) {
+        return Err(Error::Refused(format!(
+            "{branch} isn't merged into the main checkout yet; merge it first"
+        )));
+    }
+    forget(&path)?;
+    git::remove_worktree(&main.root, &path)?;
+    git::delete_branch(&main.root, &branch)?;
+    Ok(slug)
+}
+
+/// The `<...>` blanks a template leaves for the project to fill.
+fn placeholders(template: &str) -> Vec<&str> {
+    let mut found: Vec<&str> = template
+        .match_indices('<')
+        .filter_map(|(start, _)| {
+            let end = start + template[start..].find('>')?;
+            Some(&template[start..=end])
+        })
+        .filter(|p| !p.contains('\n'))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 #[cfg(test)]
@@ -484,6 +549,17 @@ mod tests {
 
         init(&project).unwrap();
         commit_all(dir.path());
+        let err = feature_start(&project, "auth").unwrap_err().to_string();
+        assert!(
+            err.contains("<command>") && err.contains("conventions.md"),
+            "{err}"
+        );
+        fs::write(
+            dir.path().join(".pneumo/conventions.md"),
+            "# Conventions\n\n- Test: `cargo test`\n",
+        )
+        .unwrap();
+        commit_all(dir.path());
         let path = feature_start(&project, "auth").unwrap();
         let (found, slug) = target(&project, None).unwrap().unwrap();
         assert_eq!(
@@ -521,6 +597,40 @@ mod tests {
 
         let err = feature_start(&project, "billing").unwrap_err().to_string();
         assert!(err.contains("`auth` is in flight"), "{err}");
+
+        let mut forgotten = Vec::new();
+        let mut finish = || {
+            feature_finish(&project, |p| {
+                forgotten.push(p.to_path_buf());
+                Ok(())
+            })
+            .map_err(|e| e.to_string())
+        };
+        let spec = path.join(".scratch/auth/spec.md");
+        assert!(finish().unwrap_err().contains("verdict is pending"));
+        fs::write(
+            &spec,
+            "---\nprotocol: 1\nfeature: auth\nverification: \"true\"\nverdict: accepted\n---\n",
+        )
+        .unwrap();
+        assert!(finish().unwrap_err().contains("commit the final tracker"));
+        commit_all(&path);
+        assert!(finish().unwrap_err().contains("merge it first"));
+        let merge = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["merge", "-q", "pneumo/auth"])
+            .status()
+            .unwrap();
+        assert!(merge.success());
+        // Session records live in the worktree, ignored by git.
+        fs::create_dir_all(path.join(".pneumo/local/ops")).unwrap();
+        fs::write(path.join(".pneumo/local/ops/auth"), "ses_a\n").unwrap();
+        assert_eq!(finish().unwrap(), "auth");
+        assert_eq!(forgotten, std::slice::from_ref(&path));
+        assert!(!path.exists());
+        assert!(in_flight(&project).unwrap().is_none());
+        assert!(!git::branch_exists(dir.path(), "pneumo/auth"));
         let err = feature_start(&project, "Bad Name").unwrap_err().to_string();
         assert!(err.contains("lowercase"), "{err}");
     }

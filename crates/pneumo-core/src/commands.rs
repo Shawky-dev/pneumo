@@ -71,17 +71,27 @@ impl Project {
 
     /// The ops session working this feature, recorded machine-locally.
     pub fn ops_session(&self, slug: &str) -> Option<String> {
+        self.ops_sessions(slug).pop()
+    }
+
+    /// Every ops session started on this feature, oldest first.
+    pub fn ops_sessions(&self, slug: &str) -> Vec<String> {
         fs::read_to_string(self.ops_record(slug))
-            .ok()
-            .map(|id| id.trim().to_string())
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
             .filter(|id| !id.is_empty())
+            .map(String::from)
+            .collect()
     }
 
     fn set_ops_session(&self, slug: &str, id: &str) -> Result<(), Error> {
         let path = self.ops_record(slug);
         let io = |e: std::io::Error| Error::Io(format!("{}: {e}", path.display()));
         fs::create_dir_all(path.parent().unwrap_or(&self.root)).map_err(io)?;
-        fs::write(&path, id).map_err(io)
+        let mut all = self.ops_sessions(slug);
+        all.push(id.to_string());
+        fs::write(&path, all.join("\n") + "\n").map_err(io)
     }
 
     fn ops_record(&self, slug: &str) -> PathBuf {
@@ -463,13 +473,15 @@ pub fn answer(
 pub struct Floor {
     pub ops: SessionInfo,
     pub workers: Vec<SessionInfo>,
+    /// What the ops sessions this one replaced spent, with their workers.
+    pub earlier: f64,
     /// Ids of the sessions running right now.
     pub active: Vec<String>,
 }
 
 impl Floor {
     pub fn cost(&self) -> f64 {
-        self.ops.cost + self.workers.iter().map(|w| w.cost).sum::<f64>()
+        self.earlier + self.ops.cost + self.workers.iter().map(|w| w.cost).sum::<f64>()
     }
 
     /// Sessions that ran on a model the plan doesn't name for their role.
@@ -491,7 +503,8 @@ impl Floor {
 
 /// The floor for `slug`, or `None` before its first handoff.
 pub fn floor(project: &Project, slug: &str, client: &Client) -> Result<Option<Floor>, Error> {
-    let Some(session) = project.ops_session(slug) else {
+    let sessions = project.ops_sessions(slug);
+    let Some((session, earlier)) = sessions.split_last() else {
         return Ok(None);
     };
     // opencode 2.4.2 reports zero cost for Go sessions; price their tokens
@@ -508,9 +521,17 @@ pub fn floor(project: &Project, slug: &str, client: &Client) -> Result<Option<Fl
         }
         session
     };
+    // A session opencode no longer has counts as nothing spent.
+    let spent = |id: &String| {
+        client.session(id).map_or(0.0, |s| priced(s).cost)
+            + client
+                .children(id)
+                .map_or(0.0, |c| c.into_iter().map(|s| priced(s).cost).sum())
+    };
     Ok(Some(Floor {
-        ops: priced(client.session(&session)?),
-        workers: client.children(&session)?.into_iter().map(priced).collect(),
+        ops: priced(client.session(session)?),
+        workers: client.children(session)?.into_iter().map(priced).collect(),
+        earlier: earlier.iter().map(spent).sum(),
         active: client.active()?,
     }))
 }
@@ -1159,6 +1180,21 @@ mod tests {
     }
 
     #[test]
+    fn resumes_keep_the_ops_sessions_they_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project {
+            root: dir.path().to_path_buf(),
+        };
+        let record = project.ops_record("auth");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        // Before resumes kept a history, the file held one id and no newline.
+        fs::write(&record, "ses_a").unwrap();
+        project.set_ops_session("auth", "ses_b").unwrap();
+        assert_eq!(project.ops_sessions("auth"), ["ses_a", "ses_b"]);
+        assert_eq!(project.ops_session("auth").as_deref(), Some("ses_b"));
+    }
+
+    #[test]
     fn off_plan_flags_sessions_on_models_the_plan_doesnt_name() {
         let session = |id: &str, model: &str| -> SessionInfo {
             let model = opencode::ModelRef::parse(model).unwrap();
@@ -1175,6 +1211,7 @@ mod tests {
                 session("w2", "opencode-go/step-5"),
                 session("w3", "opencode-go/deepseek-v4.1-flash"),
             ],
+            earlier: 0.0,
             active: vec![],
         };
         let flagged: Vec<&str> = floor

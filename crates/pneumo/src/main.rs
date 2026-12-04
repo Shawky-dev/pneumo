@@ -113,6 +113,9 @@ enum Command {
 enum FeatureCommand {
     /// Start a feature on branch pneumo/<name>, in its own worktree.
     Start { name: String },
+    /// End the accepted, merged feature: unload its worktree from opencode,
+    /// then remove the worktree and its branch.
+    Finish,
 }
 
 #[derive(Subcommand)]
@@ -122,6 +125,13 @@ enum HookEvent {
 }
 
 fn main() -> ExitCode {
+    // Die quietly when the reader goes away (`pneumo status | head`), as
+    // command-line tools do, instead of panicking on the broken pipe.
+    #[cfg(unix)]
+    // SAFETY: restores the default disposition before any thread starts.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     if let Command::Hook {
         event: HookEvent::PreToolUse,
@@ -151,7 +161,9 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
         }
         Command::Init => {
             print_report(&setup::init(&project)?);
-            println!("commit these files before `pneumo feature start`");
+            println!(
+                "fill in .pneumo/conventions.md, then commit these files before `pneumo feature start`"
+            );
             return Ok(());
         }
         Command::Feature {
@@ -160,6 +172,14 @@ fn run(cli: Cli) -> Result<(), commands::Error> {
             let path = setup::feature_start(&project, &name)?;
             println!("feature {name} started at {}", path.display());
             println!("run `pneumo up` to start planning");
+            return Ok(());
+        }
+        Command::Feature {
+            command: FeatureCommand::Finish,
+        } => {
+            let slug =
+                setup::feature_finish(&project, |path| Ok(Client::connect()?.forget(path)?))?;
+            println!("feature {slug} finished; its worktree and branch are gone");
             return Ok(());
         }
         Command::Up => return up(&project, cli.feature.as_deref()),

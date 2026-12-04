@@ -91,6 +91,7 @@ fn router(state: AppState) -> Router {
         .route("/api/status", get(status))
         .route("/api/state", get(current))
         .route("/api/feature/start", post(start_feature))
+        .route("/api/feature/finish", post(finish_feature))
         .route("/api/approve", post(approve))
         .route("/api/answer", post(answer))
         .route("/api/forward", post(forward))
@@ -134,6 +135,15 @@ async fn current(State(state): State<AppState>) -> ApiResult<EventView> {
         state.feature.as_deref(),
         state.pressure,
     )?))
+}
+
+async fn finish_feature(State(state): State<AppState>) -> ApiResult<ActionReply> {
+    let slug = setup::feature_finish(&state.home, |path| Ok(Client::connect()?.forget(path)?))?;
+    Ok(Json(ActionReply {
+        message: format!("finished {slug}; its worktree and branch are gone"),
+        approved: Vec::new(),
+        session: None,
+    }))
 }
 
 async fn start_feature(

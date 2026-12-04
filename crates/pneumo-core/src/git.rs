@@ -122,6 +122,20 @@ pub fn in_head(root: &Path, path: &str) -> bool {
     git(root, &["cat-file", "-e", &format!("HEAD:{path}")]).is_ok()
 }
 
+/// Whether `commit` is already in `HEAD`'s history.
+pub fn is_merged(root: &Path, commit: &str) -> bool {
+    git(root, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok()
+}
+
+pub fn remove_worktree(root: &Path, path: &Path) -> Result<(), Error> {
+    git(root, &["worktree", "remove", &path.to_string_lossy()]).map(drop)
+}
+
+/// Deletes a branch that is already merged; git refuses an unmerged one.
+pub fn delete_branch(root: &Path, branch: &str) -> Result<(), Error> {
+    git(root, &["branch", "-d", branch]).map(drop)
+}
+
 pub fn branch_exists(root: &Path, branch: &str) -> bool {
     git(
         root,
