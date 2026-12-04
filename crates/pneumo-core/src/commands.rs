@@ -13,7 +13,7 @@ use crate::model::{InboxStatus, Mode, Pressure, Route, Status};
 use crate::opencode::{self, Client, NewSession, PermissionRule, SessionInfo};
 use crate::plans::{self, Plans, Resolved};
 use crate::policy::{self, Action, Effect, Role};
-use crate::{git, glob, tracker};
+use crate::{git, glob, shell, tracker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -107,16 +107,40 @@ impl Project {
     }
 }
 
+fn check_verification(
+    role: Role,
+    subject: &str,
+    command: &str,
+    verify_commands: &[String],
+) -> Result<(), Error> {
+    shell::check(role, command, verify_commands).map_err(|reason| {
+        Error::Refused(format!(
+            "{subject} can't run under this project's verify commands: {reason}. \
+             Amend it or add the command to .pneumo/config.toml and run `pneumo init`"
+        ))
+    })
+}
+
 /// Moves `needs-triage` tickets to `ready-for-agent`: all of them, or the
-/// numbers given. Returns the tickets approved.
+/// numbers given. Returns the tickets approved. Approval refuses verification
+/// commands that the planner or ops cannot run before changing any status.
 pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32>, Error> {
     let _lock = tracker::Lock::acquire(&project.root)?;
     let feature = project.feature(slug)?;
-    if feature.spec.is_none() {
+    let Some(spec) = &feature.spec else {
         return refused(format!(
             "{slug} has no spec.md yet; tickets come after the spec"
         ));
-    }
+    };
+    let verify = ProjectConfig::load(&project.root)
+        .map_err(|e| Error::Io(e.to_string()))?
+        .verify_commands;
+    check_verification(
+        Role::Planner,
+        "spec verification",
+        &spec.meta.verification,
+        &verify,
+    )?;
     let chosen: Vec<&feature::Ticket> = if numbers.is_empty() {
         feature
             .tickets
@@ -134,6 +158,14 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
             "ticket {:02} is {}, not needs-triage",
             t.number, t.status
         ));
+    }
+    for t in chosen.iter().filter(|t| t.meta.route == Route::Floor) {
+        check_verification(
+            Role::Ops,
+            &format!("ticket {:02} verify", t.number),
+            &t.meta.verify,
+            &verify,
+        )?;
     }
     for t in &chosen {
         tracker::set_ticket_status(&t.path, Status::ReadyForAgent)?;
@@ -658,7 +690,13 @@ mod tests {
             git(&["config", "user.email", "t@t"]);
             git(&["config", "user.name", "t"]);
             fs::write(dir.path().join(".gitignore"), ".pneumo/local/\n").unwrap();
-            git(&["add", ".gitignore"]);
+            fs::create_dir_all(dir.path().join(".pneumo")).unwrap();
+            fs::write(
+                dir.path().join(".pneumo/config.toml"),
+                "verify_commands = [\"true *\"]\n",
+            )
+            .unwrap();
+            git(&["add", ".gitignore", ".pneumo/config.toml"]);
             git(&["commit", "-q", "-m", "ignore pneumo local state"]);
             let feature = dir.path().join(".scratch/auth");
             fs::create_dir_all(feature.join("issues")).unwrap();
@@ -747,6 +785,38 @@ mod tests {
             approve(&r.project, "auth", &[1]),
             Err(Error::Refused(_))
         ));
+    }
+
+    #[test]
+    fn approve_refuses_verification_ops_cannot_run_before_changing_status() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        let path = r.dir.path().join(".scratch/auth/issues/01-login.md");
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("verify: \"true\"", "verify: \"bun run typecheck && true\"");
+        fs::write(path, text).unwrap();
+
+        let err = approve(&r.project, "auth", &[]).unwrap_err().to_string();
+        assert!(err.contains("ticket 01 verify"), "{err}");
+        assert!(err.contains(".pneumo/config.toml"), "{err}");
+        assert_eq!(r.status(1), Status::NeedsTriage);
+    }
+
+    #[test]
+    fn approve_refuses_verification_the_planner_cannot_run() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        let path = r.dir.path().join(".scratch/auth/spec.md");
+        let text = fs::read_to_string(&path).unwrap().replace(
+            "verification: \"true\"",
+            "verification: \"bun run typecheck\"",
+        );
+        fs::write(path, text).unwrap();
+
+        let err = approve(&r.project, "auth", &[]).unwrap_err().to_string();
+        assert!(err.contains("spec verification"), "{err}");
+        assert_eq!(r.status(1), Status::NeedsTriage);
     }
 
     #[test]

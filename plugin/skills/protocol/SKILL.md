@@ -39,7 +39,7 @@ His `/to-spec` sections, plus two after Implementation Decisions:
 - **Invariants** — load-bearing constraints. Every ticket inherits them.
 - **Free choices** — decisions workers make on their own: naming, internal structure, helper selection, and whatever the spec adds.
 
-Frontmatter: `protocol`, `feature`, `mode` (`normal` | `yolo`), `pressure`, `verification` (proves the whole feature), `verdict` (`pending` | `accepted` | `rework`). **Amendments** is an append-only section at the end.
+Frontmatter: `protocol`, `feature`, `mode` (`normal` | `yolo`), `pressure`, `verification` (proves the whole feature), `verdict` (`pending` | `accepted` | `rework`). Choose `verification` and floor tickets' `verify` from the commands `.pneumo/config.toml` allows the planner and ops to run; approval checks this before changing status. **Amendments** is an append-only section at the end.
 
 ## Ticket
 
