@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ago, clock, money, nn, shortModel } from "../lib/format.ts";
+  import { ago, money, nn, shortModel } from "../lib/format.ts";
   import { groups, lanes } from "../lib/lanes.ts";
   import { act, app, openTicket, ui } from "../lib/store.svelte.ts";
 
@@ -80,20 +80,6 @@
     {/each}
   </div>
 
-  {#if d.activity.length}
-    <details class="activity">
-      <summary>Activity <span class="muted">{d.activity.length}</span></summary>
-      <ol>
-        {#each d.activity as a (a.session + a.at + a.text)}
-          <li class:failed={a.failed}>
-            <time>{clock(a.at)}</time>
-            <span class="who" class:ops={a.who === "ops"}>{a.who}</span>
-            <span class="what">{a.text}</span>
-          </li>
-        {/each}
-      </ol>
-    </details>
-  {/if}
 </section>
 
 <style>
@@ -287,52 +273,5 @@
   }
   .tone-done .sub {
     display: none;
-  }
-  .activity {
-    border-top: 1px solid var(--line);
-    max-height: 40%;
-    overflow-y: auto;
-    font-size: 12.5px;
-  }
-  summary {
-    padding: 8px 16px;
-    cursor: pointer;
-    color: var(--soft);
-    position: sticky;
-    top: 0;
-    background: var(--bg);
-  }
-  .activity ol {
-    list-style: none;
-    margin: 0;
-    padding: 0 0 8px;
-  }
-  .activity li {
-    display: grid;
-    grid-template-columns: auto 34px minmax(0, 1fr);
-    gap: 8px;
-    padding: 2px 16px;
-  }
-  .activity time {
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: 11.5px;
-  }
-  .who {
-    text-align: center;
-    border-radius: 4px;
-    font-size: 11.5px;
-    background: var(--raised);
-    color: var(--work);
-  }
-  .who.ops {
-    color: var(--muted);
-  }
-  .what {
-    overflow-wrap: anywhere;
-    color: var(--soft);
-  }
-  li.failed .what {
-    color: var(--ask);
   }
 </style>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ago, nn } from "../lib/format.ts";
   import { markdown } from "../lib/markdown.ts";
-  import { act, app, openTicket } from "../lib/store.svelte.ts";
+  import { act, app, copy, openTicket } from "../lib/store.svelte.ts";
 
   let answers = $state<Record<string, string>>({});
 
@@ -124,6 +124,15 @@
       </article>
     {/if}
   </div>
+{:else}
+  <div class="clear">
+    {#if d.phase === "planning"}
+      <p><strong>Planning.</strong> Talk it through with the planner in your Claude Code pane; its tickets come here for approval.</p>
+      <button class="ghost" onclick={() => copy("pneumo up")}>copy <code>pneumo up</code></button>
+    {:else}
+      <p><strong>Nothing needs you.</strong> Approvals and questions from the floor show up here.</p>
+    {/if}
+  </div>
 {/if}
 
 <style>
@@ -131,11 +140,15 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 20px;
-    border-top: 1px solid var(--line);
-    background: var(--panel);
-    max-height: 48vh;
-    overflow: auto;
+  }
+  .clear {
+    border: 1px dashed var(--line-strong);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    color: var(--soft);
+  }
+  .clear p {
+    margin: 0 0 4px;
   }
   .card {
     border: 1px solid var(--line-strong);

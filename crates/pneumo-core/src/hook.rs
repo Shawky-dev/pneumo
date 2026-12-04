@@ -57,28 +57,11 @@ pub fn pre_tool_use(input: &HookInput) -> Decision {
 }
 
 fn role(input: &HookInput, root: &Path) -> Option<Role> {
-    session_role(
-        &input.session_id,
-        input.agent_id.as_deref(),
-        input.agent_type.as_deref(),
-        root,
-    )
-}
-
-/// The role a hook event's agent plays, or `None` outside a planner session.
-/// A planner's own event registers its session, so later events from its
-/// subagents count as part of it.
-pub fn session_role(
-    session_id: &str,
-    agent_id: Option<&str>,
-    agent_type: Option<&str>,
-    root: &Path,
-) -> Option<Role> {
     let registry = root.join(".pneumo").join("local").join("sessions");
-    let marker = valid_session_id(session_id).then(|| registry.join(session_id));
-    let named = agent_type.and_then(Role::from_agent_type);
+    let marker = valid_session_id(&input.session_id).then(|| registry.join(&input.session_id));
+    let named = input.agent_type.as_deref().and_then(Role::from_agent_type);
     if named == Some(Role::Planner)
-        && agent_id.is_none()
+        && input.agent_id.is_none()
         && let Some(marker) = &marker
     {
         // Best effort: if registration fails, the planner itself is still

@@ -6,8 +6,9 @@
   import Header from "./components/Header.svelte";
   import Help from "./components/Help.svelte";
   import Home from "./components/Home.svelte";
+  import Activity from "./components/Activity.svelte";
+  import Cards from "./components/Cards.svelte";
   import Palette from "./components/Palette.svelte";
-  import Planner from "./components/Planner.svelte";
   import { groups, lanes } from "./lib/lanes.ts";
   import { app, closeTicket, connect, openTicket, ui } from "./lib/store.svelte.ts";
 
@@ -18,9 +19,7 @@
   const landed = $derived(d ? d.tickets.filter((t) => t.status === "resolved").length : 0);
   const needs = $derived(
     d
-      ? (d.tickets.some((t) => t.status === "needs-triage") ? 1 : 0) +
-          d.inbox.filter((i) => i.status === "open").length +
-          (d.planner.state === "needs-you" ? 1 : 0)
+      ? (d.tickets.some((t) => t.status === "needs-triage") ? 1 : 0) + d.inbox.filter((i) => i.status === "open").length
       : 0,
   );
   const title = $derived(
@@ -37,7 +36,7 @@
   }
 
   function nextNeed() {
-    ui.pane = "planner";
+    ui.pane = "desk";
     setTimeout(() => {
       const target = document.querySelector<HTMLElement>(".cards input, .cards button.primary");
       target?.scrollIntoView({ block: "nearest" });
@@ -97,15 +96,18 @@
   <div class="shell">
     <Header {landed} total={d.tickets.length} />
     <nav class="switch" aria-label="Pane">
-      <button aria-pressed={ui.pane === "planner"} onclick={() => (ui.pane = "planner")}>
-        Planner{needs ? ` ⚑${needs}` : ""}
+      <button aria-pressed={ui.pane === "desk"} onclick={() => (ui.pane = "desk")}>
+        Needs you{needs ? ` ⚑${needs}` : ""}
       </button>
       <button aria-pressed={ui.pane === "floor"} onclick={() => (ui.pane = "floor")}>
         Floor {landed}/{d.tickets.length}
       </button>
     </nav>
     <main class="desk" data-pane={ui.pane}>
-      <Planner />
+      <section class="main" aria-label="Needs you">
+        <Cards />
+        <Activity />
+      </section>
       <div class="rail">
         <Floor />
         {#if ui.selected !== null}<Drawer />{/if}
@@ -141,7 +143,21 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(360px, 2fr);
+    grid-template-columns: minmax(0, 1fr) minmax(380px, 1fr);
+  }
+  .main {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 24px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    border-right: 1px solid var(--line);
+  }
+  .main > :global(*) {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
   }
   .rail {
     position: relative;
@@ -156,8 +172,8 @@
     .desk {
       grid-template-columns: minmax(0, 1fr);
     }
-    .desk[data-pane="planner"] .rail,
-    .desk[data-pane="floor"] > :global(.planner) {
+    .desk[data-pane="desk"] .rail,
+    .desk[data-pane="floor"] .main {
       display: none;
     }
     .switch {

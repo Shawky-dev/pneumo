@@ -4,11 +4,7 @@ export type Dashboard = { feature: string, phase: string, mode: string, pressure
 /**
  * The floor's latest tool calls and messages, newest first.
  */
-activity: Array<ActivityView>, 
-/**
- * The planner's conversation, mirrored from its terminal.
- */
-planner: PlannerView, };
+activity: Array<ActivityView>, };
 
 export type UsageView = { claude: ProviderUsage, opencode: ProviderUsage, };
 
@@ -49,39 +45,6 @@ at: number, session: string,
  * `ops`, or the worker's ticket number such as `02`.
  */
 who: string, text: string, failed: boolean, };
-
-export type PlannerEntry = { 
-/**
- * Milliseconds since the epoch.
- */
-at: number, 
-/**
- * `you`, `planner`, `tool` or `waiting`.
- */
-kind: string, 
-/**
- * `planner`, or the subagent that made a tool call, such as `scout`.
- */
-who: string, text: string, 
-/**
- * A tool's trimmed output or error, shown when the row is opened.
- */
-detail: string | null, failed: boolean, };
-
-export type PlannerView = { 
-/**
- * `absent` (nothing recorded), `working`, `idle` (your turn) or
- * `needs-you` (a permission prompt is waiting in the terminal).
- */
-state: string, 
-/**
- * When the state began.
- */
-since: number | null, 
-/**
- * Oldest first.
- */
-entries: Array<PlannerEntry>, };
 
 export type TicketDetail = { number: number, ticket: string, report: string | null, commit: string | null, 
 /**

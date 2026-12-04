@@ -1,4 +1,4 @@
-// A small Markdown renderer for planner replies, tickets and reports. It
+// A small Markdown renderer for floor questions, tickets and reports. It
 // escapes everything first, so no HTML from a model or a file reaches the page.
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };

@@ -14,7 +14,6 @@ use crate::commands::{self, Error, Floor, Project};
 use crate::feature::{self, Feature};
 use crate::model::Pressure;
 use crate::opencode::{Client, SessionInfo};
-use crate::planner::{self, PlannerView};
 use crate::plans::Resolved;
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -32,8 +31,6 @@ pub struct Dashboard {
     pub usage: UsageView,
     /// The floor's latest tool calls and messages, newest first.
     pub activity: Vec<ActivityView>,
-    /// The planner's conversation, mirrored from its terminal.
-    pub planner: PlannerView,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -275,7 +272,6 @@ pub fn dashboard(
         floor,
         usage,
         activity,
-        planner: planner::view(&project.root),
     })
 }
 
@@ -637,7 +633,6 @@ pub fn subscribe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planner::PlannerEntry;
     use std::fs;
     use std::path::Path;
     use ts_rs::Config;
@@ -654,8 +649,6 @@ mod tests {
             FloorView::decl(&config),
             SessionView::decl(&config),
             ActivityView::decl(&config),
-            PlannerEntry::decl(&config),
-            PlannerView::decl(&config),
             TicketDetail::decl(&config),
             HomeView::decl(&config),
             EventView::decl(&config),

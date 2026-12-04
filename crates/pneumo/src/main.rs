@@ -119,18 +119,15 @@ enum FeatureCommand {
 enum HookEvent {
     /// Reads PreToolUse input on stdin and prints a deny decision, or nothing.
     PreToolUse,
-    /// Reads any hook event on stdin and mirrors a planner session's prompts,
-    /// tool calls and replies for the view. Prints nothing.
-    PlannerEvent,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Command::Hook { event } = &cli.command {
-        return match event {
-            HookEvent::PreToolUse => pre_tool_use(),
-            HookEvent::PlannerEvent => planner_event(),
-        };
+    if let Command::Hook {
+        event: HookEvent::PreToolUse,
+    } = cli.command
+    {
+        return pre_tool_use();
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -496,16 +493,6 @@ fn numbers(ns: &[u32]) -> String {
 
 /// Unreadable input passes: the hook runs in every session where the plugin is
 /// enabled, and a broken hook must not block ordinary sessions.
-fn planner_event() -> ExitCode {
-    let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_ok()
-        && let Ok(event) = serde_json::from_str(&raw)
-    {
-        pneumo_core::planner::record(&event);
-    }
-    ExitCode::SUCCESS
-}
-
 fn pre_tool_use() -> ExitCode {
     let mut raw = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut raw) {
@@ -520,7 +507,6 @@ fn pre_tool_use() -> ExitCode {
         }
     };
     if let Decision::Deny(reason) = hook::pre_tool_use(&input) {
-        pneumo_core::planner::record_denial(&input, &reason);
         let output = serde_json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",

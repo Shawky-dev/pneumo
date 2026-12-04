@@ -3,3 +3,4 @@
 !/web/dist/.gitkeep
 node_modules/
 .pneumo/local/
+.playwright-mcp/

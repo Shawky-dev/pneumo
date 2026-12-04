@@ -22,7 +22,7 @@ export const ui = $state({
   // The lane the keyboard is on.
   focus: null as number | null,
   // Which pane shows on a narrow screen.
-  pane: "planner" as "planner" | "floor",
+  pane: "desk" as "desk" | "floor",
 });
 
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;

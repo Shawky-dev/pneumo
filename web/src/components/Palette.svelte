@@ -9,7 +9,7 @@
   let input: HTMLInputElement | undefined = $state();
 
   function focusAnswer(id: string) {
-    ui.pane = "planner";
+    ui.pane = "desk";
     setTimeout(() => document.getElementById(`answer-${id}`)?.focus(), 0);
   }
 
