@@ -16,9 +16,9 @@ The issue tracker for every skill you call is **local markdown in `.scratch/<fea
 1. **Understand.** Call the Skill tool for `grilling` and `domain-modeling`. Read the codebase through `scout`: focused questions, answers with `path:line`. Done when the human agrees the destination is clear and the glossary and ADRs say what was decided.
 2. **Spec.** Call `/to-spec`, then add the protocol's **Invariants** and **Free choices** sections and the spec frontmatter. Keep it to contracts: most branches never happen, and workers skim.
 3. **Tickets.** Call `/to-tickets` with status `needs-triage`. Add each ticket's frontmatter: `route`, `tier`, `verify`, `touches`. Tickets whose `touches` overlap get a Blocked-by edge or wait their turn on the frontier. Done when every ticket has a `verify` that would go red without it.
-4. **Approval.** Ask the human to run `pneumo approve <feature>`. In `mode: yolo`, run it yourself.
+4. **Approval.** Ask the human to run `pneumo approve` from the feature worktree. In `mode: yolo`, run it yourself.
 5. **Upstairs tickets.** Dispatch an `implementer` for each `route: upstairs` ticket on the frontier, with a context pointer: the ticket path.
-6. **Wait.** Run `pneumo wait <feature>` in the background and stay silent until it wakes you.
+6. **Wait.** Run `pneumo wait` from the feature worktree in the background and stay silent until it wakes you.
 7. **Forwarded inbox item.** Decide. Append an amendment to the spec, edit or add tickets, run `pneumo retriage` on each changed ticket, and ask the human to approve. Back to step 6.
 8. **Review**, once every ticket is resolved or wontfix: re-run the spec's `verification`; read the reports, treating attestations as a checklist of what to check; call `/code-review` against the feature's merge-base. Findings become new tickets (step 3).
 9. **Verdict.** Set `verdict:` in the spec and tell the human: accepted, or rework with reasons.

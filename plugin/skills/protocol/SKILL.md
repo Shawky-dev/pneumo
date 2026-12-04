@@ -57,7 +57,7 @@ A **tracer bullet**: one narrow, complete, verifiable slice. His local ticket te
 
 | Command | Effect | Run by |
 |---|---|---|
-| `pneumo approve <feature> [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
+| `pneumo approve [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
 | `pneumo claim <NN>` | → `claimed`, if the ticket is on the frontier | ops, implementer |
 | `pneumo ask <NN> <inbox-file>` | → `needs-info` | ops |
 | `pneumo resolve <NN> --commit <sha>` | → `resolved`, once the commit changes files in `touches` and nothing outside them except the feature's `.scratch/` | ops, implementer |

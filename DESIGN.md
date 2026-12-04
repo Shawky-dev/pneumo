@@ -129,7 +129,7 @@ The spec's frontmatter carries `mode`, `pressure`, the feature-wide `verificatio
 
 Managers talk rarely and in writing; **files carry substance, messages are signals.**
 
-- **Approval.** `pneumo approve <feature> [tickets]` (CLI or UI) moves `needs-triage` tickets to `ready-for-agent` and sends HANDOFF. The planner tells `/to-tickets` to use `needs-triage`, so nothing reaches the floor without you.
+- **Approval.** `pneumo approve [tickets]` (CLI or UI) moves `needs-triage` tickets to `ready-for-agent` and sends HANDOFF. The planner tells `/to-tickets` to use `needs-triage`, so nothing reaches the floor without you.
 - **The inbox.** Ops writes an inbox item with a suggested tier and a recommendation, calls `pneumo ask` (ticket → `needs-info`), and keeps working the rest of the frontier. You **answer** (`pneumo answer`: your reply goes to ops, which logs it verbatim in the ticket's report) or **forward** (`pneumo forward`: wakes the planner). The tier label is a suggestion; you're the router.
 - **Amendments.** The planner appends to the spec's Amendments, edits or adds tickets, and calls `pneumo retriage` on changed ones, which puts them back to `needs-triage` for your approval.
 - **Waking the planner.** After approval the planner runs `pneumo wait` in the background. It exits — waking the planner — when you forward an inbox item, or when no floor ticket is `ready-for-agent` or `claimed`. No daemon.
