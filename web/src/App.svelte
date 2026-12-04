@@ -391,38 +391,20 @@
 
 <style>
   :global(:root) {
-    --bg: #f6f5f2;
-    --panel: #ffffff;
-    --line: #e3e0d8;
-    --text: #1d1c1a;
-    --muted: #6f6b63;
-    --accent: #2f5bd3;
-    --work: #2f5bd3;
-    --done: #2e8a57;
-    --ask: #c2412d;
-    --gate: #b7791f;
-    --wait: #9a958b;
-    --add: #e6f4ea;
-    --del: #fbe9e7;
-    color-scheme: light;
-  }
-  @media (prefers-color-scheme: dark) {
-    :global(:root) {
-      --bg: #121315;
-      --panel: #1a1c1f;
-      --line: #2b2e33;
-      --text: #e8e6e1;
-      --muted: #9a968e;
-      --accent: #7aa2ff;
-      --work: #7aa2ff;
-      --done: #5cc58a;
-      --ask: #ff7a66;
-      --gate: #e8b04b;
-      --wait: #6f6b63;
-      --add: #16301f;
-      --del: #3a1d1a;
-      color-scheme: dark;
-    }
+    --bg: #121315;
+    --panel: #1a1c1f;
+    --line: #2b2e33;
+    --text: #e8e6e1;
+    --muted: #9a968e;
+    --accent: #7aa2ff;
+    --work: #7aa2ff;
+    --done: #5cc58a;
+    --ask: #ff7a66;
+    --gate: #e8b04b;
+    --wait: #6f6b63;
+    --add: #16301f;
+    --del: #3a1d1a;
+    color-scheme: dark;
   }
   :global(body) {
     margin: 0;
@@ -457,7 +439,8 @@
   button.primary {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: #0d1117;
+    font-weight: 600;
   }
   button.link {
     border: 0;
