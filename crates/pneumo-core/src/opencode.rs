@@ -357,8 +357,19 @@ impl Client {
             .map(drop)
     }
 
+    /// opencode 2.4.2 answers `{"interrupted": true}`, without the usual
+    /// `data` wrapper, so the body is not read.
     pub fn interrupt(&self, session: &str) -> Result<(), Error> {
-        self.post::<serde_json::Value>(&format!("/api/session/{session}/interrupt"), &json!({}))
+        let path = format!("/api/session/{session}/interrupt");
+        self.http
+            .post(format!("{}{path}", self.base))
+            .header("Authorization", &self.auth)
+            .send_json(json!({}))
+            .map_err(|e| Error::Http {
+                method: "POST",
+                path,
+                message: e.to_string(),
+            })
             .map(drop)
     }
 
