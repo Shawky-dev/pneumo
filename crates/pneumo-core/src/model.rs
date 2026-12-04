@@ -63,9 +63,32 @@ impl FromStr for Status {
 
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.pad(self.as_str())
     }
 }
+
+/// `Display` for enums whose file spelling is fixed by the templates.
+macro_rules! spelled {
+    ($ty:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self { $($ty::$variant => $text),+ }
+            }
+        }
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.pad(self.as_str())
+            }
+        }
+    };
+}
+
+spelled!(Route { Floor => "floor", Upstairs => "upstairs" });
+spelled!(Tier { Worker => "worker", WorkerStrong => "worker-strong" });
+spelled!(Mode { Normal => "normal", Yolo => "yolo" });
+spelled!(Verdict { Pending => "pending", Accepted => "accepted", Rework => "rework" });
+spelled!(InboxKind { Clarify => "clarify", Escalate => "escalate" });
+spelled!(InboxStatus { Open => "open", Answered => "answered", Forwarded => "forwarded" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

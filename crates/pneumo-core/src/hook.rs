@@ -8,15 +8,17 @@
 //! Ordinary sessions pass straight through.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::commands::Project;
 use crate::config::ProjectConfig;
 use crate::doc;
+use crate::git;
 use crate::glob;
-use crate::model::Status;
+use crate::model::{Mode, Status};
 use crate::policy::{self, Action, Effect, Role};
 use crate::shell;
 
@@ -43,7 +45,7 @@ const STATUS_REASON: &str = "Pneumo: **Status:** lines change through pneumo com
     (approve, claim, resolve, ask, retriage), so the tracker stays consistent; new tickets start at needs-triage.";
 
 pub fn pre_tool_use(input: &HookInput) -> Decision {
-    let root = project_root(&input.cwd);
+    let root = git::project_root(&input.cwd);
     let Some(role) = role(input, &root) else {
         return Decision::Pass;
     };
@@ -83,7 +85,7 @@ fn edit(role: Role, input: &HookInput, root: &Path) -> Decision {
     else {
         return Decision::Pass;
     };
-    let absolute = normalize(&input.cwd.join(path));
+    let absolute = crate::normalize(&input.cwd.join(path));
     let Ok(relative) = absolute.strip_prefix(root) else {
         return Decision::Deny("Pneumo: edits stay inside the project.".into());
     };
@@ -109,6 +111,31 @@ fn edit_reason(role: Role) -> &'static str {
         }
         _ => "Pneumo: inside a planner session this agent reads only. Changes go into a ticket.",
     }
+}
+
+/// The human approves tickets; the planner may run `pneumo approve` only for
+/// a spec in yolo mode.
+fn planner_approval(command: &str, root: &Path) -> Option<String> {
+    let segment = command
+        .split(['&', '|', ';', '\n'])
+        .map(str::trim)
+        .find(|s| s.starts_with("pneumo approve"))?;
+    let explicit = segment
+        .split_whitespace()
+        .skip_while(|w| *w != "--feature")
+        .nth(1);
+    let project = Project {
+        root: root.to_path_buf(),
+    };
+    let yolo = project
+        .feature_slug(explicit)
+        .and_then(|slug| project.feature(&slug))
+        .is_ok_and(|f| f.spec.is_some_and(|s| s.meta.mode == Mode::Yolo));
+    (!yolo).then(|| {
+        "Pneumo: the human approves tickets. Ask them to run `pneumo approve`; \
+         the planner approves only in mode: yolo."
+            .to_string()
+    })
 }
 
 /// Whether a write to a ticket keeps its `**Status:**` line as it was. A new
@@ -145,6 +172,11 @@ fn bash(role: Role, input: &HookInput, root: &Path) -> Decision {
     let Some(command) = input.tool_input.get("command").and_then(Value::as_str) else {
         return Decision::Pass;
     };
+    if role == Role::Planner
+        && let Some(reason) = planner_approval(command, root)
+    {
+        return Decision::Deny(reason);
+    }
     let extras = match ProjectConfig::load(root) {
         Ok(config) => config.verify_commands,
         Err(e) => return Decision::Deny(format!("Pneumo: can't read the project config: {e}")),
@@ -153,32 +185,6 @@ fn bash(role: Role, input: &HookInput, root: &Path) -> Decision {
         Ok(()) => Decision::Pass,
         Err(reason) => Decision::Deny(format!("Pneumo: {reason}.")),
     }
-}
-
-/// The nearest ancestor of `cwd` holding `.git` (a directory, or a file in a
-/// worktree); `cwd` itself when there is none.
-fn project_root(cwd: &Path) -> PathBuf {
-    let cwd = normalize(cwd);
-    cwd.ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(&cwd)
-        .to_path_buf()
-}
-
-/// Resolves `.` and `..` lexically, so `root/../elsewhere` can't pass as
-/// inside the root.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -311,6 +317,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.planner("Bash", test), Decision::Pass);
+    }
+
+    #[test]
+    fn planner_approves_only_in_yolo() {
+        let p = Project::new();
+        let approve = json!({"command": "pneumo approve --feature auth"});
+        assert!(denied(&p.planner("Bash", approve.clone())));
+        fs::create_dir_all(p.root().join(".scratch/auth")).unwrap();
+        fs::write(
+            p.root().join(".scratch/auth/spec.md"),
+            "---\nprotocol: 1\nfeature: auth\nmode: yolo\nverification: x\n---\n",
+        )
+        .unwrap();
+        assert_eq!(p.planner("Bash", approve), Decision::Pass);
     }
 
     #[test]

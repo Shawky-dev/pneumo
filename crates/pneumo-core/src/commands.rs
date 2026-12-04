@@ -1,0 +1,504 @@
+//! Every user action, as one function each. Front ends (the CLI, the web
+//! server, a future TUI) parse their input, call one of these, and render
+//! the result; they hold no logic of their own.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+use crate::feature::{self, Feature, InboxItem};
+use crate::model::{InboxStatus, Route, Status};
+use crate::{git, glob, tracker};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Feature(#[from] feature::Error),
+    #[error(transparent)]
+    Tracker(#[from] tracker::Error),
+    #[error(transparent)]
+    Git(#[from] git::Error),
+    #[error("{0}")]
+    Io(String),
+    /// The command was understood and refused; the message says why and what to do.
+    #[error("{0}")]
+    Refused(String),
+}
+
+fn refused<T>(message: impl Into<String>) -> Result<T, Error> {
+    Err(Error::Refused(message.into()))
+}
+
+/// A project checkout: the repository root, usually a feature worktree.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub root: PathBuf,
+}
+
+impl Project {
+    pub fn discover(cwd: &Path) -> Project {
+        Project {
+            root: git::project_root(cwd),
+        }
+    }
+
+    /// The feature to act on: `explicit`, or the one named by the checked-out
+    /// `pneumo/<feature>` branch.
+    pub fn feature_slug(&self, explicit: Option<&str>) -> Result<String, Error> {
+        if let Some(slug) = explicit {
+            return Ok(slug.to_string());
+        }
+        match git::current_branch(&self.root)? {
+            Some(branch) if branch.starts_with("pneumo/") => {
+                Ok(branch["pneumo/".len()..].to_string())
+            }
+            _ => refused("not on a pneumo/<feature> branch; pass --feature <feature>"),
+        }
+    }
+
+    pub fn feature(&self, slug: &str) -> Result<Feature, Error> {
+        Ok(Feature::load(&self.root, slug)?)
+    }
+
+    fn forward_markers(&self, slug: &str) -> PathBuf {
+        self.root
+            .join(".pneumo")
+            .join("local")
+            .join("forwarded")
+            .join(slug)
+    }
+}
+
+/// Moves `needs-triage` tickets to `ready-for-agent`: all of them, or the
+/// numbers given. Returns the tickets approved.
+pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32>, Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    if feature.spec.is_none() {
+        return refused(format!(
+            "{slug} has no spec.md yet; tickets come after the spec"
+        ));
+    }
+    let chosen: Vec<&feature::Ticket> = if numbers.is_empty() {
+        feature
+            .tickets
+            .iter()
+            .filter(|t| t.status == Status::NeedsTriage)
+            .collect()
+    } else {
+        numbers
+            .iter()
+            .map(|&n| ticket(&feature, n))
+            .collect::<Result<_, _>>()?
+    };
+    if let Some(t) = chosen.iter().find(|t| t.status != Status::NeedsTriage) {
+        return refused(format!(
+            "ticket {:02} is {}, not needs-triage",
+            t.number, t.status
+        ));
+    }
+    for t in &chosen {
+        tracker::set_ticket_status(&t.path, Status::ReadyForAgent)?;
+    }
+    Ok(chosen.iter().map(|t| t.number).collect())
+}
+
+/// Claims a ticket on the frontier.
+pub fn claim(project: &Project, slug: &str, number: u32) -> Result<(), Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    if let Err(refusal) = feature.check_claim(number) {
+        return refused(format!(
+            "ticket {number:02} isn't on the frontier: {refusal}"
+        ));
+    }
+    tracker::set_ticket_status(&ticket(&feature, number)?.path, Status::Claimed)?;
+    Ok(())
+}
+
+/// Resolves a claimed ticket, once its commit stays inside the ticket's
+/// `touches`. The feature's own tracker may ride along: its status lines and
+/// reports, which workers can't write anyway.
+pub fn resolve(project: &Project, slug: &str, number: u32, commit: &str) -> Result<(), Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    let t = ticket(&feature, number)?;
+    if t.status != Status::Claimed {
+        return refused(format!(
+            "ticket {number:02} is {}; only a claimed ticket resolves",
+            t.status
+        ));
+    }
+    let tracker_files = format!(".scratch/{slug}/*");
+    let in_touches = |file: &String| t.meta.touches.iter().any(|p| glob::matches(p, file));
+    let changed = git::changed_files(&project.root, commit)?;
+    let outside: Vec<&String> = changed
+        .iter()
+        .filter(|file| !in_touches(file) && !glob::matches(&tracker_files, file))
+        .collect();
+    if !outside.is_empty() {
+        let outside: Vec<&str> = outside.iter().map(|f| f.as_str()).collect();
+        return refused(format!(
+            "commit {commit} changes files outside ticket {number:02}'s touches: {}. \
+             That's a Tier 1 question for the inbox.",
+            outside.join(", ")
+        ));
+    }
+    if !changed.iter().any(in_touches) {
+        return refused(format!(
+            "commit {commit} changes nothing in ticket {number:02}'s touches; \
+             resolve with the commit that implements it"
+        ));
+    }
+    tracker::set_ticket_status(&t.path, Status::Resolved)?;
+    Ok(())
+}
+
+/// Marks a claimed ticket `needs-info` once ops has written its inbox item.
+pub fn ask(project: &Project, slug: &str, number: u32, inbox: &str) -> Result<(), Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    let t = ticket(&feature, number)?;
+    let item = inbox_item(&feature, inbox)?;
+    if ticket_number(&item.meta.ticket) != Some(number) {
+        return refused(format!(
+            "inbox {inbox} is about ticket {}, not {number:02}",
+            item.meta.ticket
+        ));
+    }
+    match t.status {
+        Status::Claimed => tracker::set_ticket_status(&t.path, Status::NeedsInfo)?,
+        Status::NeedsInfo => {}
+        other => {
+            return refused(format!(
+                "ticket {number:02} is {other}; only claimed work asks"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Sends an inbox item to the planner: marks it forwarded and wakes
+/// `pneumo wait`.
+pub fn forward(project: &Project, slug: &str, inbox: &str) -> Result<(), Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    let item = inbox_item(&feature, inbox)?;
+    if item.meta.status != InboxStatus::Open {
+        return refused(format!("inbox {inbox} is already {}", item.meta.status));
+    }
+    tracker::set_inbox_status(&item.path, InboxStatus::Forwarded)?;
+    let markers = project.forward_markers(slug);
+    let io = |e: std::io::Error| Error::Io(format!("{}: {e}", markers.display()));
+    fs::create_dir_all(&markers).map_err(io)?;
+    fs::write(markers.join(inbox), "").map_err(io)?;
+    Ok(())
+}
+
+/// Sends a ticket back to `needs-triage` after an amendment.
+pub fn retriage(project: &Project, slug: &str, number: u32) -> Result<(), Error> {
+    let _lock = tracker::Lock::acquire(&project.root)?;
+    let feature = project.feature(slug)?;
+    let t = ticket(&feature, number)?;
+    if t.status == Status::Claimed {
+        return refused(format!(
+            "ticket {number:02} is being worked; retriage it once it resolves or asks"
+        ));
+    }
+    tracker::set_ticket_status(&t.path, Status::NeedsTriage)?;
+    Ok(())
+}
+
+/// Why `pneumo wait` woke up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wake {
+    /// The human forwarded these inbox items.
+    Forwarded(Vec<String>),
+    /// No floor ticket is ready or claimed: everything is resolved, waiting
+    /// on the human, or not yet approved.
+    FloorIdle,
+}
+
+/// Blocks until the human forwards an inbox item or the floor goes idle.
+pub fn wait(project: &Project, slug: &str, poll: Duration) -> Result<Wake, Error> {
+    loop {
+        let forwarded = take_markers(&project.forward_markers(slug))?;
+        if !forwarded.is_empty() {
+            return Ok(Wake::Forwarded(forwarded));
+        }
+        let feature = project.feature(slug)?;
+        let busy = feature.tickets.iter().any(|t| {
+            t.meta.route == Route::Floor
+                && matches!(t.status, Status::ReadyForAgent | Status::Claimed)
+        });
+        if !busy {
+            return Ok(Wake::FloorIdle);
+        }
+        thread::sleep(poll);
+    }
+}
+
+fn take_markers(dir: &Path) -> Result<Vec<String>, Error> {
+    let io = |e: std::io::Error| Error::Io(format!("{}: {e}", dir.display()));
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(e)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(io)?.path();
+        fs::remove_file(&path).map_err(io)?;
+        names.extend(path.file_name().map(|n| n.to_string_lossy().into_owned()));
+    }
+    names.sort();
+    Ok(names)
+}
+
+fn ticket(feature: &Feature, number: u32) -> Result<&feature::Ticket, Error> {
+    feature
+        .ticket(number)
+        .ok_or_else(|| Error::Refused(format!("{} has no ticket {number:02}", feature.slug)))
+}
+
+fn inbox_item<'f>(feature: &'f Feature, id: &str) -> Result<&'f InboxItem, Error> {
+    feature
+        .inbox
+        .iter()
+        .find(|item| item.path.file_stem().is_some_and(|s| s == id))
+        .ok_or_else(|| Error::Refused(format!("{} has no inbox item {id}", feature.slug)))
+}
+
+/// `"03-login"` or `"03"` → 3.
+fn ticket_number(reference: &str) -> Option<u32> {
+    reference.split('-').next()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    struct Repo {
+        dir: tempfile::TempDir,
+        project: Project,
+    }
+
+    impl Repo {
+        fn new() -> Repo {
+            let dir = tempfile::tempdir().unwrap();
+            let git = |args: &[&str]| {
+                let ok = Command::new("git")
+                    .arg("-C")
+                    .arg(dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success();
+                assert!(ok, "git {args:?}");
+            };
+            git(&["init", "-q", "-b", "pneumo/auth"]);
+            git(&["config", "user.email", "t@t"]);
+            git(&["config", "user.name", "t"]);
+            fs::write(dir.path().join(".gitignore"), ".pneumo/local/\n").unwrap();
+            git(&["add", ".gitignore"]);
+            git(&["commit", "-q", "-m", "ignore pneumo local state"]);
+            let feature = dir.path().join(".scratch/auth");
+            fs::create_dir_all(feature.join("issues")).unwrap();
+            fs::create_dir_all(feature.join("inbox")).unwrap();
+            fs::write(
+                feature.join("spec.md"),
+                "---\nprotocol: 1\nfeature: auth\nverification: \"true\"\n---\n",
+            )
+            .unwrap();
+            let project = Project {
+                root: dir.path().to_path_buf(),
+            };
+            Repo { dir, project }
+        }
+
+        fn ticket(&self, name: &str, status: &str, touches: &str) {
+            let text = format!(
+                "---\nprotocol: 1\nroute: floor\nverify: \"true\"\ntouches: [\"{touches}\"]\n---\n\n\
+                 # {name}\n\n**Blocked by:** None\n\n**Status:** {status}\n"
+            );
+            fs::write(
+                self.dir
+                    .path()
+                    .join(format!(".scratch/auth/issues/{name}.md")),
+                text,
+            )
+            .unwrap();
+        }
+
+        fn status(&self, number: u32) -> Status {
+            self.project
+                .feature("auth")
+                .unwrap()
+                .ticket(number)
+                .unwrap()
+                .status
+        }
+
+        fn commit(&self, file: &str) -> String {
+            self.commit_text(file, "x")
+        }
+
+        fn commit_text(&self, file: &str, text: &str) -> String {
+            let path = self.dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            let run = |args: &[&str]| {
+                let out = Command::new("git")
+                    .arg("-C")
+                    .arg(self.dir.path())
+                    .args(args)
+                    .output()
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_string()
+            };
+            run(&["add", "-A"]);
+            run(&["commit", "-q", "-m", file]);
+            run(&["rev-parse", "HEAD"])
+        }
+    }
+
+    #[test]
+    fn feature_comes_from_the_branch() {
+        let r = Repo::new();
+        assert_eq!(r.project.feature_slug(None).unwrap(), "auth");
+        assert_eq!(r.project.feature_slug(Some("other")).unwrap(), "other");
+    }
+
+    #[test]
+    fn approve_then_claim_then_resolve() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        assert_eq!(approve(&r.project, "auth", &[]).unwrap(), vec![1]);
+        claim(&r.project, "auth", 1).unwrap();
+        assert_eq!(r.status(1), Status::Claimed);
+        let sha = r.commit("src/auth/login.rs");
+        resolve(&r.project, "auth", 1, &sha).unwrap();
+        assert_eq!(r.status(1), Status::Resolved);
+    }
+
+    #[test]
+    fn approve_refuses_tickets_past_triage() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        assert!(matches!(
+            approve(&r.project, "auth", &[1]),
+            Err(Error::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn claim_refuses_off_the_frontier() {
+        let r = Repo::new();
+        r.ticket("01-a", "claimed", "src/auth/*");
+        r.ticket("02-b", "ready-for-agent", "src/auth/login.rs");
+        let err = claim(&r.project, "auth", 2).unwrap_err().to_string();
+        assert!(err.contains("overlap"), "{err}");
+    }
+
+    #[test]
+    fn resolve_refuses_changes_outside_touches() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        let sha = r.commit("src/billing/invoice.rs");
+        let err = resolve(&r.project, "auth", 1, &sha)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("src/billing/invoice.rs"), "{err}");
+        assert_eq!(r.status(1), Status::Claimed);
+    }
+
+    #[test]
+    fn resolve_needs_a_commit_that_implements_the_ticket() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        let report = "---\nprotocol: 1\nticket: 01-login\nround: 1\nby: ops\n---\n# Report\n";
+        let sha = r.commit_text(".scratch/auth/reports/01-login.md", report);
+        let err = resolve(&r.project, "auth", 1, &sha)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("changes nothing"), "{err}");
+    }
+
+    #[test]
+    fn reports_may_ride_along_in_the_commit() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        let report = "---\nprotocol: 1\nticket: 01-login\nround: 1\nby: ops\n---\n# Report\n";
+        fs::create_dir_all(r.dir.path().join(".scratch/auth/reports")).unwrap();
+        fs::write(
+            r.dir.path().join(".scratch/auth/reports/01-login.md"),
+            report,
+        )
+        .unwrap();
+        let sha = r.commit("src/auth/login.rs");
+        resolve(&r.project, "auth", 1, &sha).unwrap();
+    }
+
+    fn inbox(r: &Repo, id: &str, ticket: &str) {
+        fs::write(
+            r.dir.path().join(format!(".scratch/auth/inbox/{id}.md")),
+            format!("---\nprotocol: 1\nticket: {ticket}\nkind: clarify\nsuggested_tier: 1\nstatus: open\n---\n# Q\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn ask_then_forward_wakes_wait() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        r.ticket("02-logout", "claimed", "src/logout/*");
+        inbox(&r, "001", "01-login");
+        ask(&r.project, "auth", 1, "001").unwrap();
+        assert_eq!(r.status(1), Status::NeedsInfo);
+        forward(&r.project, "auth", "001").unwrap();
+        let woke = wait(&r.project, "auth", Duration::from_millis(1)).unwrap();
+        assert_eq!(woke, Wake::Forwarded(vec!["001".into()]));
+        assert!(matches!(
+            forward(&r.project, "auth", "001"),
+            Err(Error::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn ask_checks_the_inbox_item_names_the_ticket() {
+        let r = Repo::new();
+        r.ticket("01-login", "claimed", "src/auth/*");
+        inbox(&r, "001", "02-other");
+        assert!(matches!(
+            ask(&r.project, "auth", 1, "001"),
+            Err(Error::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn wait_wakes_when_the_floor_goes_idle() {
+        let r = Repo::new();
+        r.ticket("01-login", "resolved", "src/auth/*");
+        r.ticket("02-logout", "needs-info", "src/logout/*");
+        assert_eq!(
+            wait(&r.project, "auth", Duration::from_millis(1)).unwrap(),
+            Wake::FloorIdle
+        );
+    }
+
+    #[test]
+    fn retriage_leaves_claimed_work_alone() {
+        let r = Repo::new();
+        r.ticket("01-a", "claimed", "a/*");
+        r.ticket("02-b", "needs-info", "b/*");
+        assert!(matches!(
+            retriage(&r.project, "auth", 1),
+            Err(Error::Refused(_))
+        ));
+        retriage(&r.project, "auth", 2).unwrap();
+        assert_eq!(r.status(2), Status::NeedsTriage);
+    }
+}

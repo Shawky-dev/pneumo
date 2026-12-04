@@ -173,6 +173,25 @@ impl Feature {
     }
 }
 
+impl std::fmt::Display for ClaimRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let list = |ns: &[u32]| {
+            ns.iter()
+                .map(|n| format!("{n:02}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match self {
+            ClaimRefusal::UnknownTicket(n) => write!(f, "there is no ticket {n:02}"),
+            ClaimRefusal::NotReady(status) => write!(f, "it is {status}, not ready-for-agent"),
+            ClaimRefusal::BlockedBy(ns) => write!(f, "blocked by {}", list(ns)),
+            ClaimRefusal::Overlaps(ns) => {
+                write!(f, "its touches overlap claimed ticket {}", list(ns))
+            }
+        }
+    }
+}
+
 fn touches_overlap(a: &[String], b: &[String]) -> bool {
     a.iter().any(|x| b.iter().any(|y| glob::may_overlap(x, y)))
 }
