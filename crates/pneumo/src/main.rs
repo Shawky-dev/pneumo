@@ -57,11 +57,22 @@ enum Command {
         commit: String,
     },
     /// Mark a claimed ticket needs-info after writing its inbox item.
-    Ask { ticket: u32, inbox: String },
+    Ask {
+        ticket: u32,
+        /// Inbox file stem, such as "001".
+        inbox: String,
+    },
     /// Answer an open inbox item; the answer goes to ops.
-    Answer { inbox: String, text: String },
+    Answer {
+        /// Inbox file stem, such as "001".
+        inbox: String,
+        text: String,
+    },
     /// Send an inbox item to the planner.
-    Forward { inbox: String },
+    Forward {
+        /// Inbox file stem, such as "001".
+        inbox: String,
+    },
     /// Start a fresh ops session on the feature from the tracker on disk.
     Resume,
     /// Send a ticket back to needs-triage after an amendment.

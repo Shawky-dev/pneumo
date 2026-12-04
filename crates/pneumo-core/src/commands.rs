@@ -13,7 +13,7 @@ use crate::model::{InboxStatus, Mode, Pressure, Route, Status};
 use crate::opencode::{self, Client, NewSession, PermissionRule, SessionInfo};
 use crate::plans::{self, Plans, Resolved};
 use crate::policy::{self, Action, Effect, Role};
-use crate::{git, glob, tracker};
+use crate::{git, glob, shell, tracker};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -107,16 +107,40 @@ impl Project {
     }
 }
 
+fn check_verification(
+    role: Role,
+    subject: &str,
+    command: &str,
+    verify_commands: &[String],
+) -> Result<(), Error> {
+    shell::check(role, command, verify_commands).map_err(|reason| {
+        Error::Refused(format!(
+            "{subject} can't run under this project's verify commands: {reason}. \
+             Amend it or add the command to .pneumo/config.toml and run `pneumo init`"
+        ))
+    })
+}
+
 /// Moves `needs-triage` tickets to `ready-for-agent`: all of them, or the
-/// numbers given. Returns the tickets approved.
+/// numbers given. Returns the tickets approved. Approval refuses verification
+/// commands that the planner or ops cannot run before changing any status.
 pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32>, Error> {
     let _lock = tracker::Lock::acquire(&project.root)?;
     let feature = project.feature(slug)?;
-    if feature.spec.is_none() {
+    let Some(spec) = &feature.spec else {
         return refused(format!(
             "{slug} has no spec.md yet; tickets come after the spec"
         ));
-    }
+    };
+    let verify = ProjectConfig::load(&project.root)
+        .map_err(|e| Error::Io(e.to_string()))?
+        .verify_commands;
+    check_verification(
+        Role::Planner,
+        "spec verification",
+        &spec.meta.verification,
+        &verify,
+    )?;
     let chosen: Vec<&feature::Ticket> = if numbers.is_empty() {
         feature
             .tickets
@@ -135,10 +159,32 @@ pub fn approve(project: &Project, slug: &str, numbers: &[u32]) -> Result<Vec<u32
             t.number, t.status
         ));
     }
+    for t in chosen.iter().filter(|t| t.meta.route == Route::Floor) {
+        check_verification(
+            Role::Ops,
+            &format!("ticket {:02} verify", t.number),
+            &t.meta.verify,
+            &verify,
+        )?;
+    }
     for t in &chosen {
         tracker::set_ticket_status(&t.path, Status::ReadyForAgent)?;
     }
     Ok(chosen.iter().map(|t| t.number).collect())
+}
+
+/// Rules that govern floor agents, ignoring consecutive duplicates. A feature
+/// worktree sits below its main checkout, so opencode merges both copies of
+/// the project's generated verify allow. Repeating a rule is a no-op when the
+/// last match wins.
+fn governed_permissions(permissions: &[PermissionRule]) -> Vec<&PermissionRule> {
+    let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
+    let mut rules: Vec<&PermissionRule> = permissions
+        .iter()
+        .filter(|rule| governed.contains(&rule.action.as_str()))
+        .collect();
+    rules.dedup();
+    rules
 }
 
 /// Checks that opencode runs each floor agent here under exactly Pneumo's
@@ -183,12 +229,7 @@ pub fn check_floor_agents(project: &Project, client: &Client) -> Result<(), Erro
                 effect: effect.as_str().into(),
             })
             .collect();
-        let governed = [Action::Edit, Action::Shell, Action::Subagent].map(Action::as_str);
-        let actual: Vec<&PermissionRule> = agent
-            .permissions
-            .iter()
-            .filter(|rule| governed.contains(&rule.action.as_str()))
-            .collect();
+        let actual = governed_permissions(&agent.permissions);
         let show = |rule: Option<&PermissionRule>| {
             rule.map_or("nothing".into(), |r| {
                 format!("`{} {} {}`", r.action, r.resource, r.effect)
@@ -328,8 +369,9 @@ pub fn resume(
     }
     let text = format!(
         "RESUME: feature `{slug}`. A previous ops session stopped part-way. Read .scratch/{slug}/: \
-         claimed tickets are yours to finish (their commits and reports show how far they got), \
-         then work the frontier as your steps describe.\n{}",
+         claimed tickets are yours to finish (their commits and reports show how far they got). \
+         Commit any uncommitted approved tracker and domain docs, then work the frontier as your \
+         steps describe.\n{}",
         brief(&resolved)
     );
     start_ops(project, slug, &resolved, client, &text)
@@ -411,12 +453,16 @@ impl Floor {
     /// Sessions that ran on a model the plan doesn't name for their role.
     pub fn off_plan<'a>(&'a self, resolved: &Resolved) -> Vec<&'a SessionInfo> {
         let workers = [&resolved.worker.model, &resolved.worker_strong.model];
-        let ops = std::iter::once(&self.ops)
-            .filter(|s| s.model.as_ref().is_some_and(|m| m != &resolved.ops.model));
-        let workers = self
-            .workers
-            .iter()
-            .filter(move |s| s.model.as_ref().is_some_and(|m| !workers.contains(&m)));
+        let ops = std::iter::once(&self.ops).filter(|s| {
+            s.model
+                .as_ref()
+                .is_some_and(|m| !m.equivalent_to(&resolved.ops.model))
+        });
+        let workers = self.workers.iter().filter(move |s| {
+            s.model
+                .as_ref()
+                .is_some_and(|m| !workers.iter().any(|planned| m.equivalent_to(planned)))
+        });
         ops.chain(workers).collect()
     }
 }
@@ -544,12 +590,29 @@ pub fn retriage(project: &Project, slug: &str, number: u32) -> Result<(), Error>
 pub enum Wake {
     /// The human forwarded these inbox items.
     Forwarded(Vec<String>),
-    /// No floor ticket is ready or claimed: everything is resolved, waiting
-    /// on the human, or not yet approved.
+    /// Floor work has started and no floor ticket is ready or claimed:
+    /// everything is resolved or waiting on the human.
     FloorIdle,
 }
 
-/// Blocks until the human forwards an inbox item or the floor goes idle.
+/// The floor is idle once work has started and no floor ticket is active.
+/// Waiting for the first approval is not an idle floor: the planner starts its
+/// waiter before asking the human to approve.
+fn floor_idle(feature: &Feature) -> bool {
+    let floor: Vec<&feature::Ticket> = feature
+        .tickets
+        .iter()
+        .filter(|t| t.meta.route == Route::Floor)
+        .collect();
+    floor.is_empty()
+        || (floor.iter().any(|t| t.status != Status::NeedsTriage)
+            && !floor
+                .iter()
+                .any(|t| matches!(t.status, Status::ReadyForAgent | Status::Claimed)))
+}
+
+/// Blocks until the human forwards an inbox item or the floor goes idle after
+/// work starts.
 pub fn wait(project: &Project, slug: &str, poll: Duration) -> Result<Wake, Error> {
     loop {
         let forwarded = take_markers(&project.forward_markers(slug))?;
@@ -557,11 +620,7 @@ pub fn wait(project: &Project, slug: &str, poll: Duration) -> Result<Wake, Error
             return Ok(Wake::Forwarded(forwarded));
         }
         let feature = project.feature(slug)?;
-        let busy = feature.tickets.iter().any(|t| {
-            t.meta.route == Route::Floor
-                && matches!(t.status, Status::ReadyForAgent | Status::Claimed)
-        });
-        if !busy {
+        if floor_idle(&feature) {
             return Ok(Wake::FloorIdle);
         }
         thread::sleep(poll);
@@ -632,7 +691,13 @@ mod tests {
             git(&["config", "user.email", "t@t"]);
             git(&["config", "user.name", "t"]);
             fs::write(dir.path().join(".gitignore"), ".pneumo/local/\n").unwrap();
-            git(&["add", ".gitignore"]);
+            fs::create_dir_all(dir.path().join(".pneumo")).unwrap();
+            fs::write(
+                dir.path().join(".pneumo/config.toml"),
+                "verify_commands = [\"true *\"]\n",
+            )
+            .unwrap();
+            git(&["add", ".gitignore", ".pneumo/config.toml"]);
             git(&["commit", "-q", "-m", "ignore pneumo local state"]);
             let feature = dir.path().join(".scratch/auth");
             fs::create_dir_all(feature.join("issues")).unwrap();
@@ -724,6 +789,38 @@ mod tests {
     }
 
     #[test]
+    fn approve_refuses_verification_ops_cannot_run_before_changing_status() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        let path = r.dir.path().join(".scratch/auth/issues/01-login.md");
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("verify: \"true\"", "verify: \"bun run typecheck && true\"");
+        fs::write(path, text).unwrap();
+
+        let err = approve(&r.project, "auth", &[]).unwrap_err().to_string();
+        assert!(err.contains("ticket 01 verify"), "{err}");
+        assert!(err.contains(".pneumo/config.toml"), "{err}");
+        assert_eq!(r.status(1), Status::NeedsTriage);
+    }
+
+    #[test]
+    fn approve_refuses_verification_the_planner_cannot_run() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        let path = r.dir.path().join(".scratch/auth/spec.md");
+        let text = fs::read_to_string(&path).unwrap().replace(
+            "verification: \"true\"",
+            "verification: \"bun run typecheck\"",
+        );
+        fs::write(path, text).unwrap();
+
+        let err = approve(&r.project, "auth", &[]).unwrap_err().to_string();
+        assert!(err.contains("spec verification"), "{err}");
+        assert_eq!(r.status(1), Status::NeedsTriage);
+    }
+
+    #[test]
     fn claim_refuses_off_the_frontier() {
         let r = Repo::new();
         r.ticket("01-a", "claimed", "src/auth/*");
@@ -744,6 +841,22 @@ mod tests {
         assert_eq!(r.status(1), Status::Claimed);
     }
 
+    #[test]
+    fn repeated_permissions_from_nested_worktrees_are_noops() {
+        let allow = PermissionRule {
+            action: "shell".into(),
+            resource: "bun test *".into(),
+            effect: "allow".into(),
+        };
+        let deny = PermissionRule {
+            effect: "deny".into(),
+            ..allow.clone()
+        };
+        let permissions = vec![allow.clone(), allow.clone(), deny.clone()];
+
+        assert_eq!(governed_permissions(&permissions), [&allow, &deny]);
+    }
+
     /// The installed agents carry Pneumo's rules, and a project rule appended
     /// to ops is caught. Needs `pneumo install`; talks to the real server:
     /// `cargo test -- --ignored`.
@@ -751,6 +864,7 @@ mod tests {
     #[ignore]
     fn live_floor_agents_must_carry_exactly_the_policy_rules() {
         let r = Repo::new();
+        crate::setup::init(&r.project).unwrap();
         let client = Client::connect().unwrap();
         let installed = check_floor_agents(&r.project, &client);
 
@@ -781,7 +895,7 @@ mod tests {
         let normal =
             plans::resolve(&plans, &Default::default(), Some(Pressure::Normal), None).unwrap();
         let floor = Floor {
-            ops: session("ops", "opencode-go/qwen4-max"),
+            ops: session("ops", "opencode-go/qwen4-max#default"),
             workers: vec![
                 session("w1", "opencode-go/deepseek-v4.1-flash#high"),
                 session("w2", "opencode-go/step-5"),
@@ -858,6 +972,14 @@ mod tests {
             ask(&r.project, "auth", 1, "001"),
             Err(Error::Refused(_))
         ));
+    }
+
+    #[test]
+    fn waiting_for_initial_approval_is_not_floor_idle() {
+        let r = Repo::new();
+        r.ticket("01-login", "needs-triage", "src/auth/*");
+        r.ticket("02-logout", "needs-triage", "src/logout/*");
+        assert!(!floor_idle(&r.project.feature("auth").unwrap()));
     }
 
     #[test]

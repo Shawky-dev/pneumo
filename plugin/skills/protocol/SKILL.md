@@ -14,7 +14,7 @@ Shared reference for every Pneumo agent. Your own steps are in your agent prompt
 | **planner** | Claude Code, Opus | `spec.md`, `issues/`, `GLOSSARY.md`, `docs/adr/` |
 | **scout** | Claude Code, Haiku | answers only |
 | **implementer** | Claude Code, Sonnet | source inside its ticket's `touches`; that ticket's report |
-| **ops** | opencode | `reports/` for floor tickets; `inbox/`; one commit per ticket |
+| **ops** | opencode | `reports/` for floor tickets; `inbox/`; the plan commit, one implementation commit and one tracker commit per ticket |
 | **worker**, **worker-strong** | opencode | source inside its ticket's `touches` |
 | **the human** | — | approves tickets, answers the inbox, merges |
 
@@ -39,7 +39,7 @@ His `/to-spec` sections, plus two after Implementation Decisions:
 - **Invariants** — load-bearing constraints. Every ticket inherits them.
 - **Free choices** — decisions workers make on their own: naming, internal structure, helper selection, and whatever the spec adds.
 
-Frontmatter: `protocol`, `feature`, `mode` (`normal` | `yolo`), `pressure`, `verification` (proves the whole feature), `verdict` (`pending` | `accepted` | `rework`). **Amendments** is an append-only section at the end.
+Frontmatter: `protocol`, `feature`, `mode` (`normal` | `yolo`), `pressure`, `verification` (proves the whole feature), `verdict` (`pending` | `accepted` | `rework`). Choose `verification` and floor tickets' `verify` from the commands `.pneumo/config.toml` allows the planner and ops to run; approval checks this before changing status. **Amendments** is an append-only section at the end.
 
 ## Ticket
 
@@ -57,9 +57,9 @@ A **tracer bullet**: one narrow, complete, verifiable slice. His local ticket te
 
 | Command | Effect | Run by |
 |---|---|---|
-| `pneumo approve <feature> [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
+| `pneumo approve [NN…]` | `needs-triage` → `ready-for-agent`, sends HANDOFF | the human (the planner too, in yolo) |
 | `pneumo claim <NN>` | → `claimed`, if the ticket is on the frontier | ops, implementer |
-| `pneumo ask <NN> <inbox-file>` | → `needs-info` | ops |
+| `pneumo ask <NN> <inbox-id>` | → `needs-info` | ops |
 | `pneumo resolve <NN> --commit <sha>` | → `resolved`, once the commit changes files in `touches` and nothing outside them except the feature's `.scratch/` | ops, implementer |
 | `pneumo retriage <NN>` | → `needs-triage`, after an amendment | planner |
 
@@ -92,6 +92,8 @@ One per ticket, from `templates/report.md`, shaped so review is cheap:
 - **Clarifications** — inbox answers, verbatim.
 - **Tier 0 log** — one line per fix.
 - **Open questions and gaps.**
+
+The report names the implementation commit's SHA. After `pneumo resolve`, the claimer commits the report and tracker changes as `<NN>: report`.
 
 ## Silence
 
