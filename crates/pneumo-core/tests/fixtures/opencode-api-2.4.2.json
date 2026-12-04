@@ -93,6 +93,15 @@
   },
   {
    "method": "GET",
+   "path": "/api/experimental/session/{sessionID}/log",
+   "query": [
+    "after",
+    "follow"
+   ],
+   "body": null
+  },
+  {
+   "method": "GET",
    "path": "/api/model",
    "query": [
     "location",

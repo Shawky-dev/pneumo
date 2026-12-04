@@ -1,0 +1,20 @@
+[package]
+name = "pneumo-web"
+description = "Pneumo's HTTP view: routes and SSE over the core."
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+
+[dependencies]
+axum.workspace = true
+mime_guess.workspace = true
+pneumo-core.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

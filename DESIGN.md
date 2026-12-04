@@ -2,7 +2,7 @@
 
 *A two-manager coding workflow. Named after the pneumatic tubes offices used to shoot written memos between floors: the two managers never talk directly, they send documents, and you can watch each one travel.*
 
-**Status:** design settled (grilling session, 2026-12-03). Step 4's first end-to-end sandbox run is accepted; fixes are on `step-4`. Step 5, the view, is next.
+**Status:** design settled (grilling session, 2026-12-03). Steps 1–5 are built; step 4's first end-to-end sandbox run is accepted.
 This document records intent and decisions, for humans. `PROTOCOL.md` is the rulebook the agents follow; where the two disagree, fix one of them.
 
 ---
@@ -181,13 +181,13 @@ All floor models are `opencode-go/<id>`.
 
 Rust. A Cargo workspace:
 
-- **`pneumo-core`** — state, policy, the opencode boundary, and the API every front end uses: **commands** (`init`, `feature start`, `up`, `approve`, `claim`, `resolve`, `ask`, `answer`, `forward`, `retriage`, `wait`, `resume`, `models`), **queries** (`status(feature)`: tickets, frontier, inbox, worker liveness, costs), and one **`subscribe()`** stream merging file changes with opencode's replayable session log. No user I/O.
-- **`pneumo-web`** — `axum`; HTTP routes and SSE mapping one-to-one onto the core. No logic.
+- **`pneumo-core`** — state, policy, the opencode boundary, and the API every front end uses: **commands** (`init`, `feature start`, `up`, `approve`, `claim`, `resolve`, `ask`, `answer`, `forward`, `retriage`, `wait`, `resume`, `models`), **queries** (`status(feature)`: tickets, frontier, inbox, worker liveness, costs), and one **`subscribe()`** stream merging tracker snapshots with opencode's session log, replayed from an exclusive sequence cursor. No user I/O.
+- **`pneumo-web`** — `axum`; JSON status, approve/answer/forward/retriage/resume commands, one SSE stream and the built SPA. Routes delegate to the core.
 - **`pneumo`** — the `clap` binary. `pneumo view` starts the web server; every other subcommand calls the core directly.
 
 Rules: **every user action is a core command first** (if it isn't reachable from the CLI, it doesn't exist); **the core is a library, not a daemon**; **one boundary module talks to opencode** over HTTP (`ureq`, Basic auth from `$XDG_STATE_HOME/opencode/service.json`, a handful of hand-written endpoints, each checked against a recorded copy of the installed version's API).
 
-**The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies to Vite. A future TUI (`ratatui`) is one more crate.
+**The view** is a Svelte 5 SPA. It renders state and calls core commands over HTTP; it never writes files. Types generated from Rust with `ts-rs` and committed; a test fails if they're stale. Built with Vite + Bun into `web/dist`, embedded with `rust-embed`; a `justfile` builds UI then binary; `pneumo view --dev` proxies HTTP to Vite, while HMR's websocket connects directly to Vite. A future TUI (`ratatui`) is one more crate.
 
 ## 14. Packaging
 
@@ -222,6 +222,8 @@ Still open:
 - `scout` and `implementer` actually run on their configured models; the first sandbox routed every ticket to the floor.
 - `worker-strong` in a real budget-exhaustion retry; the first sandbox needed no retry.
 - A reliable source for real Go spend. Session and message costs were zero despite token usage, and the model catalog exposes prices but no hosting-region metadata, so preflight cannot catch a region block before dispatch.
+- Durable log payload retention. The installed opencode service returned only the `log.synced` watermark; status snapshots carry progress until retention is enabled.
+- Dev HMR through `pneumo view --dev`; the HTTP proxy works, and Vite's websocket remains a direct connection to port 5173.
 - `sed -i` and similar aren't classed as read-only by Claude Code's shell rules.
 - **You:** "Allow paid endpoints that train on request data" is off in the opencode Go Console.
 

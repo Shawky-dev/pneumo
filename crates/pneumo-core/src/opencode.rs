@@ -42,6 +42,7 @@ pub const ENDPOINTS: &[(&str, &str)] = &[
     ("GET", "/api/session/active"),
     ("GET", "/api/agent/{agentID}"),
     ("DELETE", "/api/debug/location"),
+    ("GET", "/api/experimental/session/{sessionID}/log"),
     ("GET", "/api/model"),
 ];
 
@@ -291,6 +292,38 @@ impl Client {
             .map(drop)
     }
 
+    /// One replay pass over a session's durable log. `after` is an exclusive
+    /// sequence cursor, so callers can poll without repeating events.
+    pub fn session_log(
+        &self,
+        session: &str,
+        after: Option<u64>,
+    ) -> Result<Vec<serde_json::Value>, Error> {
+        let path = format!("/api/experimental/session/{session}/log");
+        let error = |message: String| Error::Http {
+            method: "GET",
+            path: path.clone(),
+            message,
+        };
+        let mut request = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .header("Authorization", &self.auth)
+            .query("follow", "false");
+        if let Some(after) = after {
+            request = request.query("after", after.to_string());
+        }
+        let mut response = request.call().map_err(|e| match e {
+            ureq::Error::StatusCode(404) => Error::NotFound { path: path.clone() },
+            e => error(e.to_string()),
+        })?;
+        let text = response
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| error(e.to_string()))?;
+        Ok(parse_log(&text))
+    }
+
     fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, Error> {
         let error = |message: String| Error::Http {
             method: "GET",
@@ -335,6 +368,13 @@ impl Client {
             .map_err(|e| error(e.to_string()))?;
         Ok(data.data)
     }
+}
+
+fn parse_log(text: &str) -> Vec<serde_json::Value> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str(data.trim()).ok())
+        .collect()
 }
 
 /// `$XDG_STATE_HOME/opencode/service.json`, where the service records its
@@ -470,6 +510,18 @@ mod tests {
                 "Model.Info lacks {field}"
             );
         }
+    }
+
+    #[test]
+    fn parses_session_log_sse() {
+        let events = parse_log(
+            "data: {\"type\":\"log.synced\",\"seq\":3}\n\n\
+             data: {\"type\":\"message.updated\",\"seq\":4,\"text\":\"hi\"}\n\n\
+             : keep-alive\n",
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "log.synced");
+        assert_eq!(events[1]["seq"], 4);
     }
 
     #[test]
