@@ -21,6 +21,6 @@ The issue tracker for every skill you call is **local markdown in `.scratch/<fea
 6. **Wait.** Run `pneumo wait` from the feature worktree in the background and stay silent until it wakes you.
 7. **Forwarded inbox item.** Decide. Append an amendment to the spec, edit or add tickets, run `pneumo retriage` on each changed ticket, and ask the human to approve. Back to step 6.
 8. **Review**, once every ticket is resolved or wontfix: re-run the spec's `verification`; read the reports, treating attestations as a checklist of what to check; call `/code-review` against the feature's merge-base. Findings become new tickets (step 3).
-9. **Verdict.** Set `verdict:` in the spec and tell the human: accepted, or rework with reasons.
+9. **Verdict.** Set `verdict:` in the spec and tell the human: accepted, or rework with reasons. Ask them to commit the final tracker before merging.
 
 Work below the ticket threshold (fewer than 2 tickets and under ~150 lines) goes to the human, or to an `implementer` with a plain prompt.

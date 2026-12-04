@@ -9,7 +9,7 @@ Shared reference for every Pneumo agent. Your own steps are in your agent prompt
 | **planner** | Claude Code, Opus | `spec.md`, `issues/`, `GLOSSARY.md`, `docs/adr/` |
 | **scout** | Claude Code, Haiku | answers only |
 | **implementer** | Claude Code, Sonnet | source inside its ticket's `touches`; that ticket's report |
-| **ops** | opencode | `reports/` for floor tickets; `inbox/`; one commit per ticket |
+| **ops** | opencode | `reports/` for floor tickets; `inbox/`; the plan commit, one implementation commit and one tracker commit per ticket |
 | **worker**, **worker-strong** | opencode | source inside its ticket's `touches` |
 | **the human** | — | approves tickets, answers the inbox, merges |
 
@@ -87,6 +87,8 @@ One per ticket, from `templates/report.md`, shaped so review is cheap:
 - **Clarifications** — inbox answers, verbatim.
 - **Tier 0 log** — one line per fix.
 - **Open questions and gaps.**
+
+The report names the implementation commit's SHA. After `pneumo resolve`, the claimer commits the report and tracker changes as `<NN>: report`.
 
 ## Silence
 

@@ -369,8 +369,9 @@ pub fn resume(
     }
     let text = format!(
         "RESUME: feature `{slug}`. A previous ops session stopped part-way. Read .scratch/{slug}/: \
-         claimed tickets are yours to finish (their commits and reports show how far they got), \
-         then work the frontier as your steps describe.\n{}",
+         claimed tickets are yours to finish (their commits and reports show how far they got). \
+         Commit any uncommitted approved tracker and domain docs, then work the frontier as your \
+         steps describe.\n{}",
         brief(&resolved)
     );
     start_ops(project, slug, &resolved, client, &text)
